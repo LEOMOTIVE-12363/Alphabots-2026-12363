@@ -12,15 +12,16 @@ Robot code maintained by FIRST® Robotics Competition team [**12363 LEOMOTIVE**]
 
 ## Unified dual-mode: Demo and Match in one codebase
 
-This branch combines the former `demo` and `main` lines into a single deployable program, switchable from **Elastic Dashboard**. It **defaults to Demo mode** (preserving the demo branch's behavior and power-cycle-persisted settings):
+This repository combines the former demo and competition code lines into a single program maintained on **`main`** and switched at runtime from **Elastic Dashboard**. It **defaults to Demo on first boot**; subsequent mode switches are persisted across power cycles and restored on boot:
 
 | Mode | Elastic `Robot Mode` value | Behavior |
 |---|---|---|
 | **Demo** | `Demo` | Demo shooting (`Shooting` driven by Elastic `Flywheel Speed Limit (%)` and `Hood Angle (%)`, no auto-aim), Demo `Manual` and `IntakeCommand`; LED strip themes/effects active; Drive / Turn / Flywheel dashboard speed limits active; `Back` / `Start` cycle LED theme / idle effect; vision pose fusion disabled; no autonomous routines (teleop-only) |
-| **Match** | `Match` | Main-branch competition shooting (Limelight MegaTag2 vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area), Match `Manual` and `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
+| **Match** | `Match` | Competition shooting (Limelight MegaTag2 vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area), Match `Manual` and `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
 
 Switching rules and safety:
 
+- **Branch model**: **`main` is the sole long-term branch** (and the GitHub default branch). The former `demo` branch is retired and deleted; Demo vs Match is never selected by git branch. Day-to-day changes land via short-lived feature branches (`feat/`, `fix/`, `docs/`) merged into `main`, then deleted.
 - Switch via the `Robot Mode` chooser in Elastic (`/SmartDashboard/Robot Mode`, options `Demo` / `Match`). The selection is power-cycle persistent through `DashboardSettingsFile` (`/home/lvuser/dashboard-settings.txt`).
 - **Mode changes are only applied while the robot is Disabled.** Changes requested while Enabled are rejected and the chooser snaps back to the active mode, with the reason published on `/SmartDashboard/Robot Mode Status`. Switching cancels all running commands before applying new-mode defaults.
 - Both modes use one Xbox controller on **Driver Station slot 1 (port 1)** (`CommandXboxController(1)`). Drag the controller to **slot 1** in Driver Station.
@@ -71,7 +72,7 @@ JAVA_HOME=$HOME/wpilib/2026/jdk ./gradlew build
 
 - `src/main/java/frc/robot/RobotContainer.java` — unified container: shared subsystem singletons, port 1 bindings, `Robot Mode` chooser & Disabled-only switching, mode-specific default commands and vision/LED behavior.
 - `src/main/java/frc/robot/commands/` (excluding `match`) — **Demo command set** (`Shooting`, `Manual`, `IntakeCommand`, heading-hold `DriveCommands`, etc.).
-- `src/main/java/frc/robot/commands/match/` — **Match (main-branch) command set**, self-contained in a `match` subpackage (`Shooting` auto-aim, `Ferry`, `AutoCommands`, `BlockAutoBuilder`, etc.).
+- `src/main/java/frc/robot/commands/match/` — **Match command set**, self-contained in a `match` subpackage (`Shooting` auto-aim, `Ferry`, `AutoCommands`, `BlockAutoBuilder`, etc.).
 - `src/main/java/frc/robot/subsystems/` — shared subsystem singletons (`drive`, `Drum`, `Hood`, `LED`, ...) plus `vision/Vision`. `Drive` and `DashboardControls` gate dashboard limits and startup align by mode; `LED` shows red/green shot readiness in Match mode (rule in `util/MatchShotReadiness.java`) without overwriting saved theme selections.
 - `src/main/java/frc/robot/util/DashboardControls.java` — settings persistence and Demo/Match gating.
 

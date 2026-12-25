@@ -1,7 +1,7 @@
 # 0009 — Close PR #2; GitHub Compare replaces the standing overview
 
 - Date: 2026-10-23
-- Status: Accepted
+- Status: Superseded by [0033](0033-single-main-branch-no-demo-branch.md) (2026-12-25)
 - Supersedes: [0005](0005-pr2-never-merge-overview.md)
 
 ## Context

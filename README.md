@@ -12,24 +12,25 @@
 
 ## 统一双模式：Demo 与 Match（比赛）共存
 
-本分支将原本分开的两条线合进同一套代码，在 **Elastic 仪表盘**上一键切换，**默认进入 Demo 模式**（沿用演示分支的效果与断电持久化设置）：
+本仓库将原本的演示（demo）与比赛两条代码线合进同一套程序，统一在 **`main` 分支**维护，通过 **Elastic 仪表盘**在运行时切换模式。**首次启动默认进入 Demo 模式**；之后每次切换都会断电保存，重启自动恢复上次选择的模式：
 
 | 模式 | Elastic `Robot Mode` 选项 | 行为 |
 |---|---|---|
 | **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；不启用视觉里程计融合、无自动程序（teleop-only） |
-| **Match（比赛）** | `Match` | 主分支比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡）、主分支 `Manual` 与 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
+| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡）、比赛版 `Manual` 与 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
 
 切换规则与安全边界：
 
+- **分支模型**：只使用 **`main` 一个长期分支**（也是 GitHub 默认分支）；旧 `demo` 分支已废止并删除，不再按 git 分支区分演示与比赛。日常改动通过短生命周期的功能分支（`feat/`、`fix/`、`docs/`）合入 `main`，合入后删除功能分支。
 - 模式选择通过 Elastic 上的 `Robot Mode`（`/SmartDashboard/Robot Mode`，选项 `Demo` / `Match`）进行，并通过 `DashboardSettingsFile`（`/home/lvuser/dashboard-settings.txt`）断电持久化，重启后恢复上次选择。
 - **仅允许在机器人 Disabled 时切换模式**。Enabled 状态下改动 `Robot Mode` 会被拒绝，选择框自动退回当前生效模式，并在 `/SmartDashboard/Robot Mode Status` 显示原因。切换瞬间取消所有运行中的命令并复位机构输出。
-- 手柄统一使用 Driver Station **1 号槽位（port 1）**的 Xbox 手柄（`CommandXboxController(1)`）。请在 Driver Station 里把要用的手柄拖到 **1 号槽位**。
+- 手柄统一使用 `CommandXboxController(1)`（WPILib port 索引 `1`，即 Driver Station 手柄列表第 2 个槽位，索引从 0 开始）。请在 Driver Station 里确认手柄位于该槽位。
 
-## 统一手柄键位（port 1，参照主分支键位，部分按键按模式区分功能）
+## 统一手柄键位（port 1，参照比赛布局键位，部分按键按模式区分功能）
 
 | 按键 | 功能（Demo / Match 差异） |
 |---|---|
-| 左摇杆 X/Y、右摇杆 X | 场相对平移驾驶 / 旋转（Demo 带直行航向保持与起步转向对齐；Match 为主分支驾驶） |
+| 左摇杆 X/Y、右摇杆 X | 场相对平移驾驶 / 旋转（Demo 带直行航向保持与起步转向对齐；Match 为比赛驾驶） |
 | **RB（右肩键）按住** | Demo：`Shooting(false)` 演示射球（松键停）；Match：无绑定（不动作） |
 | **A 按住** | 节能射球（Demo / Match 各自对应模式的节能射球实现） |
 | **LT（左扳机）按住** | 吸球 `IntakeCommand`（松键停止） |
@@ -78,7 +79,7 @@ JAVA_HOME=$HOME/wpilib/2026/jdk ./gradlew build
 
 - `src/main/java/frc/robot/RobotContainer.java` — 统一容器：共享硬件子系统单例、port 1 统一键位、`Robot Mode` 选择器与 Disabled 切换保护、按模式设置底盘默认命令 / Hood 默认命令 / 视觉开关。
 - `src/main/java/frc/robot/commands/...`（不含 `match` 子包）— **Demo 线命令与逻辑**（`Shooting`、`Manual`、`IntakeCommand`、`DriveCommands` 航向保持等）。
-- `src/main/java/frc/robot/commands/match/...` — **Match（主分支比赛）命令完整拷贝**，独立子包隔离，内部相互引用（`Shooting` 自动瞄准、`Ferry`、`AutoCommands`、`BlockAutoBuilder` 等）。
+- `src/main/java/frc/robot/commands/match/...` — **Match（比赛）命令集**，独立子包隔离，内部相互引用（`Shooting` 自动瞄准、`Ferry`、`AutoCommands`、`BlockAutoBuilder` 等）。
 - `src/main/java/frc/robot/subsystems/` — 共用子系统单例（`drive`、`Drum`、`Hood`、`LED` 等）与 Match 专用的 `vision/Vision`。`Drive` 与 `DashboardControls` 在底层根据模式决定是否施加 Dashboard 限速与起步对齐；`LED` 在 Match 模式输出红/绿可发射指示（规则在 `util/MatchShotReadiness.java`）且不改动已保存的主题选择。
 - `src/main/java/frc/robot/util/DashboardControls.java` — 限速/参数持久化与 Demo/Match 门控（`isDemoMode()` / `isMatchMode()` / `setDemoMode()`）。
 - `src/test/java/frc/robot/UnifiedModeIntegrationTest.java`、`util/DashboardControlsModeTest.java` — 双模式集成与门控/持久化测试。

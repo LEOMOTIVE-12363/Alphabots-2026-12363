@@ -1,7 +1,7 @@
 # 0001 — The demo branch is teleop-only
 
 - Date: 2026-10-21
-- Status: Accepted
+- Status: Superseded by [0033](0033-single-main-branch-no-demo-branch.md) (branch model; teleop-only behavior now lives in the runtime Demo mode)
 
 ## Context
 
