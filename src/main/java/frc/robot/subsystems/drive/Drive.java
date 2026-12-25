@@ -111,6 +111,8 @@ public class Drive extends SubsystemBase {
       };
   private SwerveDrivePoseEstimator poseEstimator =
       new SwerveDrivePoseEstimator(kinematics, rawGyroRotation, lastModulePositions, Pose2d.kZero);
+  private boolean startupHeadingInitialized = false;
+  private boolean poseExplicitlySet = false;
 
   // Field2d sendable so dashboards (Elastic) can show the robot pose on a field widget;
   // AdvantageKit's Odometry/Robot output is a struct that Elastic's field widget can't read.
@@ -128,6 +130,12 @@ public class Drive extends SubsystemBase {
     modules[1] = new Module(frModuleIO, 1, TunerConstants.FrontRight);
     modules[2] = new Module(blModuleIO, 2, TunerConstants.BackLeft);
     modules[3] = new Module(brModuleIO, 3, TunerConstants.BackRight);
+
+    // Standard WPILib robot frame: +X is the shooter/front axis (kinematics +X). Blue starts
+    // assuming +X faces field +X (0 deg) and Red assuming +X faces field -X (180 deg).
+    if (Constants.currentMode == Mode.REAL && DriverStation.getAlliance().isPresent()) {
+      applyStartupHeading(DriverStation.getAlliance().get() == Alliance.Red);
+    }
 
     var statusSignalList = new ArrayList<BaseStatusSignal>();
     Collections.addAll(statusSignalList, gyroIO.getStatusSignals());
@@ -210,6 +218,13 @@ public class Drive extends SubsystemBase {
     if (DriverStation.isDisabled()) {
       Logger.recordOutput("SwerveStates/Setpoints", new SwerveModuleState[] {});
       Logger.recordOutput("SwerveStates/SetpointsOptimized", new SwerveModuleState[] {});
+    }
+
+    if (!startupHeadingInitialized
+        && !poseExplicitlySet
+        && Constants.currentMode == Mode.REAL
+        && DriverStation.getAlliance().isPresent()) {
+      applyStartupHeading(DriverStation.getAlliance().get() == Alliance.Red);
     }
 
     // Update odometry
@@ -457,11 +472,24 @@ public class Drive extends SubsystemBase {
    * offset and let the next raw gyro sample revert the reset.
    */
   public void setPose(Pose2d pose) {
+    poseExplicitlySet = true;
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
     if (Constants.currentMode == Mode.SIM) {
-      rawGyroRotation = pose.getRotation();
       MapleSimArena.getInstance().setRobotPose(pose);
     }
+  }
+
+  private void applyStartupHeading(boolean isRed) {
+    double initialInternalYawRad = isRed ? Math.PI : 0.0;
+    gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
+    rawGyroRotation = new Rotation2d(initialInternalYawRad);
+    poseEstimator =
+        new SwerveDrivePoseEstimator(
+            kinematics,
+            rawGyroRotation,
+            lastModulePositions,
+            new Pose2d(0.0, 0.0, rawGyroRotation));
+    startupHeadingInitialized = true;
   }
 
   private void updateOdometry() {

@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.networktables.NetworkTableInstance;
@@ -301,10 +302,15 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void bootsInDemoWithPort1DriveAndVisionDisabledInDemoOnly() {
+  void bootsInDemoWithPort1DriveAndVisionEnabled() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    selectModeDisabled(DashboardControls.MODE_DEMO);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    settle(2);
     assertTrue(DashboardControls.isDemoMode());
     assertEquals(DashboardControls.MODE_DEMO, SmartDashboard.getString("Active Robot Mode", ""));
-    assertFalse(Vision.mInstance.getEnabled(), "vision disabled in Demo");
+    assertTrue(Vision.mInstance.getEnabled(), "vision enabled in Demo as well as Match");
 
     // Port 1 left stick forward moves chassis forward in Demo.
     Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
@@ -632,6 +638,139 @@ class UnifiedModeIntegrationTest {
         "D-pad Left should start intake deploy homing");
     DriverStationSim.setJoystickPOV(PORT, 0, -1);
     SCHEDULER.cancelAll();
+  }
+
+  @Test
+  void drivePoseUsesStandardShooterPlusXWithout180Offset() {
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(40.0)));
+    assertEquals(40.0, Drive.mInstance.getPose().getRotation().getDegrees(), 1e-4);
+  }
+
+  @Test
+  void visionConversionAndStepLimiterPreventViolentTagReacquisitionJumps() {
+    Pose2d converted =
+        Vision.toShooterFramePose(new Pose2d(5.0, 4.0, Rotation2d.fromDegrees(-20.0)));
+    assertEquals(5.0, converted.getX(), 1e-9);
+    assertEquals(4.0, converted.getY(), 1e-9);
+    assertEquals(160.0, converted.getRotation().getDegrees(), 1e-6);
+
+    Pose2d cur = new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0));
+    Pose2d target = new Pose2d(5.0, 3.0, Rotation2d.fromDegrees(100.0));
+    Pose2d firstStep = Vision.limitCorrectionStep(cur, target, 0.12, 0.14);
+    assertEquals(2.12, firstStep.getX(), 1e-6, "single cycle must not jump meters");
+    assertEquals(0.14, firstStep.getRotation().getRadians() - cur.getRotation().getRadians(), 1e-6);
+
+    Pose2d p = cur;
+    for (int i = 0; i < 60; i++) {
+      p = Vision.limitCorrectionStep(p, target, 0.12, 0.14);
+    }
+    assertEquals(target.getX(), p.getX(), 1e-6, "rate-limited correction must still converge");
+    assertEquals(
+        0.0,
+        MathUtil.angleModulus(p.getRotation().getRadians() - target.getRotation().getRadians()),
+        1e-6);
+  }
+
+  @Test
+  void firstValidVisionEstimateSeedsPositionAndHeadingAfterRestart() {
+    String camName = "limelight_seed_test";
+    Vision testVision = new Vision(camName);
+    testVision.enable();
+
+    Drive.mInstance.setPose(new Pose2d(0.2, 0.3, Rotation2d.kZero));
+    settle(2);
+
+    double[] botpose = new double[11 + 7 * 2];
+    botpose[0] = 5.5; // x meters
+    botpose[1] = 3.2; // y meters
+    botpose[5] = 30.0; // yaw deg
+    botpose[6] = 10.0; // latency ms
+    botpose[7] = 2.0; // tagCount
+    botpose[9] = 2.0; // avgTagDist
+    NT.getEntry("/" + camName + "/botpose_wpiblue").setDoubleArray(botpose);
+    NT.getEntry("/" + camName + "/ta").setDouble(0.2);
+    SmartDashboard.updateValues();
+    NT.flush();
+
+    testVision.periodic();
+
+    Pose2d pose = Drive.mInstance.getPose();
+    assertEquals(5.5, pose.getX(), 0.05, "first valid vision must snap X to camera pose");
+    assertEquals(3.2, pose.getY(), 0.05, "first valid vision must snap Y to camera pose");
+    double expectedHeadingRad = Math.toRadians(30.0 + 180.0);
+    assertEquals(
+        0.0,
+        Math.abs(MathUtil.angleModulus(pose.getRotation().getRadians() - expectedHeadingRad)),
+        Math.toRadians(1.0),
+        "first valid vision must snap shooter heading");
+  }
+
+  @Test
+  void blueFieldRelativeDriveFollowsFieldAxesAtNonZeroIntakeHeading() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(60)));
+    settle(2);
+    assertEquals(60.0, Drive.mInstance.getPose().getRotation().getDegrees(), 2.0);
+
+    double x0 = Drive.mInstance.getPose().getX();
+    double y0 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 1, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 1, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getX() > x0 + 0.2,
+        "Blue push-forward must move along field +X even when intake heading is 60 deg");
+    assertEquals(y0, Drive.mInstance.getPose().getY(), 0.3);
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(-70)));
+    settle(2);
+    double x1 = Drive.mInstance.getPose().getX();
+    double y1 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 0, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 0, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getY() > y1 + 0.2,
+        "Blue push-left must move along field +Y even when intake heading is -70 deg");
+    assertEquals(x1, Drive.mInstance.getPose().getX(), 0.3);
+  }
+
+  @Test
+  void matchAutoAimTurnsIntakeHeadingTowardBlueHubNotAway() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    Drive.mInstance.setPose(new Pose2d(hubX - 3.0, hubY, Rotation2d.kPi));
+    settle(5);
+
+    pressRightTrigger();
+    settle(150);
+    releaseRightTrigger();
+
+    Pose2d endPose = Drive.mInstance.getPose();
+    double targetRad = Math.atan2(hubY - endPose.getY(), hubX - endPose.getX());
+    double currentRad = endPose.getRotation().getRadians();
+    double errToHub = Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad));
+    double errOpposite =
+        Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad + Math.PI));
+    assertTrue(
+        errToHub < 0.35 && errToHub < errOpposite,
+        "Holding RT on Blue HUB side must aim toward HUB: currentDeg="
+            + Math.toDegrees(currentRad)
+            + " targetDeg="
+            + Math.toDegrees(targetRad));
   }
 
   @Test
