@@ -8,6 +8,8 @@ import frc.robot.subsystems.Feeder.Feeder;
 import frc.robot.subsystems.Indexer.Indexer;
 import frc.robot.subsystems.IntakeDeploy.IntakeDeploy;
 import frc.robot.subsystems.IntakeRoller.IntakeRoller;
+import frc.robot.util.BallFlowTracker;
+import frc.robot.util.OperatorStatus;
 
 public class IntakeCommand extends Command {
   private final double intakeDeployCruiseVelocity;
@@ -44,6 +46,9 @@ public class IntakeCommand extends Command {
   public void execute() {
     runIntake();
     updatePreload();
+    // Heartbeat the semantic intake state for read-only LED diagnostics and the operator panel.
+    BallFlowTracker.report(BallFlowTracker.FlowKind.INTAKE);
+    OperatorStatus.report(OperatorStatus.Action.INTAKING);
   }
 
   private void runIntake() {

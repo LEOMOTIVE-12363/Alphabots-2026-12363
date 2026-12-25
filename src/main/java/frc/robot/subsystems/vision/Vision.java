@@ -53,7 +53,7 @@ public class Vision extends SubsystemBase {
 
   @Override
   public void periodic() {
-    if (!enabled) return;
+    if (!enabled || Drive.mInstance == null) return;
 
     boolean connected = isConnected();
     disconnectedAlert.set(!connected);

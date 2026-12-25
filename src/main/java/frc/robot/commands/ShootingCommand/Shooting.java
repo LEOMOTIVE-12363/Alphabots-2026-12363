@@ -1,78 +1,100 @@
 package frc.robot.commands.ShootingCommand;
 
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.controller.ProfiledPIDController;
 import edu.wpi.first.math.filter.Debouncer;
 import edu.wpi.first.math.filter.Debouncer.DebounceType;
-import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Rotation2d;
-import edu.wpi.first.math.geometry.Transform2d;
-import edu.wpi.first.math.geometry.Translation2d;
-import edu.wpi.first.math.kinematics.ChassisSpeeds;
-import edu.wpi.first.math.trajectory.TrapezoidProfile;
-import edu.wpi.first.wpilibj.DriverStation;
-import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
-import frc.robot.Constants;
 import frc.robot.subsystems.Drum.Drum;
 import frc.robot.subsystems.Drum.DrumConstants;
-import frc.robot.subsystems.FeedPath.FeedPath;
 import frc.robot.subsystems.Feeder.Feeder;
 import frc.robot.subsystems.Hood.Hood;
 import frc.robot.subsystems.Indexer.Indexer;
 import frc.robot.subsystems.IntakeDeploy.IntakeDeploy;
 import frc.robot.subsystems.IntakeDeploy.IntakeDeployConstants;
 import frc.robot.subsystems.IntakeRoller.IntakeRoller;
-import frc.robot.subsystems.drive.Drive;
-import java.util.function.DoubleSupplier;
+import frc.robot.util.BallFlowTracker;
+import frc.robot.util.DashboardControls;
+import frc.robot.util.OperatorStatus;
+import frc.robot.util.ShotReadiness;
 import org.littletonrobotics.junction.Logger;
 
+/**
+ * Demo shooting: spins the drum and sets the hood from the Elastic Flywheel Speed Limit (%) and
+ * Hood Angle (%) entries, then gates initial feeding on measured flywheel speed. No aiming, vision,
+ * or pose/distance input is used; the drivetrain is not required.
+ *
+ * <p>The startup gate uses the shared {@link ShotReadiness} rule: drum within {@link
+ * ShootingConstants#SHOOTER_VELOCITY_TOLERANCE_ROTPS} of the limited target, held for the {@link
+ * ShootingConstants#READY_DEBOUNCE_SEC} stable window. Once that permit is earned, ordinary
+ * mid-volley speed sag and nonzero target edits do not interrupt feeding, avoiding a load-induced
+ * pause/recovery cycle on every ball. A 0% limit still stops the feed path immediately and revokes
+ * the permit, so a positive value must earn the window again unless force-feed is active. The hood
+ * never gates feeding — it stays a logged diagnostic. Pauses for 0% and UNJAM freeze the retract
+ * timer mid-count.
+ *
+ * <p>Force-feed timeout: if the gate still has not released feeding after {@link
+ * DashboardControls#getForceFeedTimeoutSec} (default 3 s, Elastic-persisted) of accumulated waiting
+ * (spin-up plus below-speed pauses; a 0% limit never counts), the volley force-feeds for the rest
+ * of the press — the speed gate latches off until the button is released, so balls always come out
+ * even when the drum can never reach its target (a pure-P velocity loop leaves a standing error
+ * under load).
+ *
+ * <p>UNJAM always runs its back-off to completion regardless of readiness — clearing a jam is never
+ * suppressed by the not-ready gate — then routes through PAUSED. Forward feeding normally re-earns
+ * a full stable window because the readiness debounce resets at jam entry; an already-active
+ * force-feed latch instead resumes directly after the back-off. The jam confirmation window only
+ * accumulates while feeding: every non-feeding state (SPIN_UP, PAUSED, UNJAM) keeps feeding the jam
+ * debouncer clear samples, so time spent spinning up, paused, or backing out a jam never pre-fills
+ * the window.
+ *
+ * <p>Releasing the key still ends the command outright: nothing auto-resumes after end(), and the
+ * whileTrue binding re-initializes the command (and the readiness debounce) on the next press.
+ */
 public class Shooting extends Command {
   private enum States {
-    AIM,
+    SPIN_UP,
     SHOOT,
     RETRACT,
+    PAUSED,
     UNJAM
   }
 
   private States state;
 
-  // Times the delay between the long-range CANrange reading and retracting the intake.
+  // Times the delay between starting to feed and retracting the intake. SPIN_UP and PAUSED never
+  // run it; 0% pauses and UNJAM freeze it mid-count and only feeding loops start or resume it.
   private final Timer retractTimer = new Timer();
   private boolean retractTimerStarted;
-  private boolean isEnergySave;
+  private final boolean isEnergySave;
 
-  // Indexer jam detection: stator current must stay above the threshold for the full debounce
-  // time before UNJAM triggers (recreated whenever detection restarts, see isIndexerJammed()).
+  // Indexer jam detection: a stall is high stator current AND near-zero measured speed, held for
+  // the full debounce time before UNJAM triggers. Only feeding loops count; SPIN_UP, PAUSED, and
+  // UNJAM feed clear samples.
   private Debouncer jamDebouncer;
   // Times the fixed backwards-run of the indexer in UNJAM.
   private final Timer unjamTimer = new Timer();
   // The feeding state (SHOOT or RETRACT) to resume once the unjam back-off finishes.
   private States stateAfterUnjam = States.SHOOT;
+  // The feeding state (SHOOT or RETRACT) PAUSED returns to once the shot is stable-ready again.
+  private States stateAfterPause;
 
-  // Profiled heading controller: the trapezoid profile plans the turn (velocity is fed
-  // forward), the PID only corrects tracking error against the moving profile setpoint.
-  private final ProfiledPIDController angleController =
-      new ProfiledPIDController(
-          ShootingConstants.AIM_KP,
-          0.0,
-          ShootingConstants.AIM_KD,
-          new TrapezoidProfile.Constraints(
-              ShootingConstants.AIM_MAX_VELOCITY_RAD_PER_SEC,
-              ShootingConstants.AIM_MAX_ACCELERATION_RAD_PER_SEC2));
+  // Shared readiness rule (the flywheel-speed gate plus the hood diagnostic), with this command's
+  // own debounce state; lastEvaluation backs the Shooting/*Ready log keys and the panel decision.
+  private final ShotReadiness readiness = new ShotReadiness();
+  private ShotReadiness.Evaluation lastEvaluation;
 
-  // Requires isReadyToShoot() to hold continuously before AIM -> SHOOT (recreated in initialize).
-  private Debouncer readyDebouncer;
+  // Force-feed timeout: accumulates only while the gate is actually holding feeding back at a
+  // positive limit (SPIN_UP and below-speed PAUSED; a 0% limit never counts). Once the wait
+  // exceeds the configured timeout the volley force-feeds for the rest of the press — the speed
+  // gate latches off so balls always come out — until the button is released and re-pressed.
+  private final Timer gateWaitTimer = new Timer();
+  private boolean forceFeedActive;
+  // Whether this startup cycle has earned feed permission. Normal mid-volley speed sag does not
+  // revoke it; 0% and UNJAM do, so those recovery paths must earn it again unless force-feed is on.
+  private boolean feedGateReleased;
 
-  private final DoubleSupplier xSupplier;
-  private final DoubleSupplier ySupplier;
-
-  public Shooting(boolean isEnergySave, DoubleSupplier xSupplier, DoubleSupplier ySupplier) {
-    this.xSupplier = xSupplier;
-    this.ySupplier = ySupplier;
+  public Shooting(boolean isEnergySave) {
     addRequirements(
-        Drive.mInstance,
         Drum.mInstance,
         Feeder.mInstance,
         Hood.mInstance,
@@ -80,341 +102,374 @@ public class Shooting extends Command {
         IntakeDeploy.mInstance,
         IntakeRoller.mInstance);
     this.isEnergySave = isEnergySave;
-    angleController.enableContinuousInput(-Math.PI, Math.PI);
-    // angleController.setTolerance(ShootingConstants.AIM_ANGLE_TOLERANCE_RAD);
   }
 
   @Override
   public void initialize() {
-    state = States.AIM;
+    state = States.SPIN_UP;
     retractTimerStarted = false;
     retractTimer.stop();
     retractTimer.reset();
-    // Seed the profile with the current heading and yaw rate so the plan starts from the
-    // robot's actual state instead of jerking from zero.
-    angleController.reset(
-        Drive.mInstance.getRotation().getRadians(),
-        Drive.mInstance.getChassisSpeeds().omegaRadiansPerSecond);
-    readyDebouncer = new Debouncer(ShootingConstants.READY_DEBOUNCE_SEC, DebounceType.kRising);
+    gateWaitTimer.stop();
+    gateWaitTimer.reset();
+    forceFeedActive = false;
+    feedGateReleased = false;
+    readiness.reset();
     resetJamDetection();
   }
 
-  /** The HUB translation for the current alliance. */
-  private Translation2d hubLocation() {
-    boolean isRed =
-        DriverStation.getAlliance().isPresent()
-            && DriverStation.getAlliance().get() == Alliance.Red;
-    return isRed
-        ? Constants.FieldConstants.RED_HUB_LOCATION
-        : Constants.FieldConstants.BLUE_HUB_LOCATION;
-  }
-
-  /** Horizontal distance from the robot to the HUB, in meters. */
-  private double distanceToHub() {
-    return Drive.mInstance.getPose().getTranslation().getDistance(hubLocation());
-  }
-
-  /** Field-relative heading that points the robot at the HUB. */
-  private Rotation2d angleToHub() {
-    return hubLocation().minus(Drive.mInstance.getPose().getTranslation()).getAngle();
-  }
-
-  /** Wrapped heading error between the robot and the HUB goal (NOT the profile setpoint). */
-  private double goalErrorRad() {
-    return MathUtil.angleModulus(
-        angleToHub().getRadians() - Drive.mInstance.getRotation().getRadians());
-  }
-
-  /** Field-relative linear velocity from the left stick (unitless, squared magnitude). */
-  private static Translation2d getLinearVelocityFromJoysticks(double x, double y) {
-    double linearMagnitude =
-        MathUtil.applyDeadband(Math.hypot(x, y), ShootingConstants.DRIVE_DEADBAND);
-    Rotation2d linearDirection = new Rotation2d(Math.atan2(y, x));
-    linearMagnitude = linearMagnitude * linearMagnitude;
-    return new Pose2d(Translation2d.kZero, linearDirection)
-        .transformBy(new Transform2d(linearMagnitude, 0.0, Rotation2d.kZero))
-        .getTranslation();
-  }
-
-  /** True when the driver is commanding field-relative translation on the left stick. */
-  private boolean isDriverCommandingTranslation() {
-    return getLinearVelocityFromJoysticks(xSupplier.getAsDouble(), ySupplier.getAsDouble())
-            .getNorm()
-        > 1e-6;
-  }
-
-  /** True when measured chassis linear speed is below the stop threshold. */
-  private boolean isChassisTranslationStopped() {
-    ChassisSpeeds speeds = Drive.mInstance.getChassisSpeeds();
-    return Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond)
-        < ShootingConstants.CHASSIS_STOP_VELOCITY_MPS;
-  }
-
-  /** Shooting only starts once the driver releases the sticks and the chassis settles. */
-  private boolean isChassisStopped() {
-    return !isDriverCommandingTranslation() && isChassisTranslationStopped();
-  }
-
-  /** Drive toward the HUB heading while allowing left-stick field-relative translation. */
-  private void aimDrive() {
-    Translation2d linearVelocity =
-        getLinearVelocityFromJoysticks(xSupplier.getAsDouble(), ySupplier.getAsDouble());
-
-    double currentAngleRad = Drive.mInstance.getRotation().getRadians();
-    double targetAngleRad = angleToHub().getRadians();
-    // PID correction against the moving profile setpoint, plus the profile's planned
-    // velocity as feedforward so the turn actually runs at the planned speed.
-    double omega =
-        angleController.calculate(currentAngleRad, targetAngleRad)
-            + angleController.getSetpoint().velocity;
-    omega = MathUtil.clamp(omega, -15, 15);
-    // Kill the stiction limit-cycle: tiny errors command omegas the drivetrain cannot
-    // execute, so inside the deadband hold still instead of wiggling.
-    if (Math.abs(goalErrorRad()) < ShootingConstants.AIM_ERROR_DEADBAND_RAD) {
-      omega = 0.0;
+  /**
+   * Tracks the accumulated gate wait for the current non-feeding loop: counting only at a positive
+   * limit (a 0% limit is the operator deliberately holding the drum stopped and never times into
+   * feeding), and latching force-feed once the timeout elapses.
+   */
+  private void trackGateWait(boolean gateHoldingAtPositiveLimit) {
+    if (gateHoldingAtPositiveLimit) {
+      gateWaitTimer.start();
+      if (gateWaitTimer.hasElapsed(DashboardControls.getForceFeedTimeoutSec())) {
+        forceFeedActive = true;
+      }
+    } else {
+      gateWaitTimer.stop();
     }
-
-    boolean isFlipped =
-        DriverStation.getAlliance().isPresent()
-            && DriverStation.getAlliance().get() == Alliance.Red;
-    ChassisSpeeds speeds =
-        new ChassisSpeeds(
-            linearVelocity.getX() * Drive.mInstance.getMaxLinearSpeedMetersPerSec(),
-            linearVelocity.getY() * Drive.mInstance.getMaxLinearSpeedMetersPerSec(),
-            omega);
-    Drive.mInstance.runVelocity(
-        ChassisSpeeds.fromFieldRelativeSpeeds(
-            speeds,
-            isFlipped
-                ? Drive.mInstance.getRotation().plus(Rotation2d.kPi)
-                : Drive.mInstance.getRotation()));
-
-    Logger.recordOutput("Shooting/aimAngleRad", currentAngleRad);
-    Logger.recordOutput("Shooting/aimSetpointRad", targetAngleRad);
-    Logger.recordOutput("Shooting/aimProfilePositionRad", angleController.getSetpoint().position);
-    Logger.recordOutput("Shooting/aimProfileVelRadPerSec", angleController.getSetpoint().velocity);
-    Logger.recordOutput("Shooting/aimError", goalErrorRad());
-    Logger.recordOutput("Shooting/aimOmegaRadPerSec", omega);
-    Logger.recordOutput("Shooting/driverCommandingTranslation", isDriverCommandingTranslation());
-    Logger.recordOutput("Shooting/chassisTranslationStopped", isChassisTranslationStopped());
-    Logger.recordOutput("Shooting/chassisStopped", isChassisStopped());
-  }
-
-  /** The drum setpoint for a distance: sim-derived table times the distance-dependent kSpeed. */
-  private double drumSetpointRotps(double distance) {
-    return !isEnergySave
-        ? (ShootingConstants.distanceToShooterRotps.get(distance)
-            * ShootingConstants.kSpeed.getAsDouble())
-        : (ShootingConstants.distanceToShooterRotps.get(distance)
-            * ShootingConstants.kSpeed.getAsDouble()
-            * 1.008);
-  }
-
-  /** Drive the flywheel and hood to the interpolated sektpoints for the current distance. */
-  private void prepareShooter() {
-    double distance = distanceToHub();
-    Drum.mInstance.setVelocityRotPerSec(drumSetpointRotps(distance));
-    Hood.mInstance.setPositionRot(ShootingConstants.distanceToHoodDeg.get(distance) / 360.);
-    Logger.recordOutput("Shooting/drumSetpointRotps", drumSetpointRotps(distance));
-    Logger.recordOutput("Shooting/simDrumRotps", ShootingConstants.simDrumRotps(distance));
-    // Sim-predicted hood angle (mechanism deg) for the current distance, next to the actual
-    // table setpoint so field edits to the table are visible against the model.
-    Logger.recordOutput("Shooting/simHoodDeg", ShootingConstants.simHoodDeg(distance));
-    Logger.recordOutput(
-        "Shooting/hoodSetpointDeg", ShootingConstants.distanceToHoodDeg.get(distance));
-  }
-
-  /** True once the flywheel, hood, and heading are all within tolerance. */
-  private boolean isReadyToShoot() {
-    double distance = distanceToHub();
-    double targetShooterRotps = drumSetpointRotps(distance);
-    double targetHoodRot = ShootingConstants.distanceToHoodDeg.get(distance) / 360.;
-
-    boolean drumReady =
-        Math.abs(Drum.mInstance.getVelocityRotPerSec() - targetShooterRotps)
-            < ShootingConstants.SHOOTER_VELOCITY_TOLERANCE_ROTPS;
-    boolean hoodReady =
-        Math.abs(Hood.mInstance.getPositionRot() - targetHoodRot)
-            < ShootingConstants.HOOD_ANGLE_TOLERANCE_ROT;
-    // Compare against the HUB goal, not angleController's error: the profiled controller's
-    // error is measured against the moving profile setpoint and is near zero mid-turn.
-    boolean aimReady = Math.abs(goalErrorRad()) < ShootingConstants.AIM_ANGLE_TOLERANCE_RAD;
-    boolean chassisStopped = isChassisStopped();
-    Logger.recordOutput("Shooting/aimReady", aimReady);
-    Logger.recordOutput("Shooting/hoodReady", hoodReady);
-    Logger.recordOutput("Shooting/drumReady", drumReady);
-    Logger.recordOutput("Shooting/chassisReady", chassisStopped);
-    return drumReady && hoodReady && aimReady && chassisStopped;
   }
 
   /**
-   * Restart jam detection from a clean baseline. The debouncer must be recreated whenever detection
-   * pauses (AIM, UNJAM): a stale one that last saw "jammed" would re-trip instantly on the first
-   * sample instead of requiring the full debounce time again.
+   * Pauses the wait accumulator WITHOUT clearing it: a brief feeding stretch, 0% hold, or UNJAM
+   * must not erase waiting already accumulated during startup or an earlier recovery. Only
+   * initialize() resets the accumulator (a fresh press).
+   */
+  private void pauseGateWait() {
+    gateWaitTimer.stop();
+  }
+
+  /** Hood target in mechanism rotations, from the Hood Angle (%) entry. */
+  private double hoodTargetRot() {
+    return DashboardControls.getHoodTargetDeg() / 360.;
+  }
+
+  /**
+   * Drive the flywheel and hood to the dashboard setpoints. The drum is asked for full shot speed;
+   * Drum applies Flywheel Speed Limit (%) to it, so the percentage is applied exactly once.
+   */
+  private void prepareShooter() {
+    Drum.mInstance.setVelocityRotPerSec(DrumConstants.MaxShotVelocity);
+    Hood.mInstance.setPositionRot(hoodTargetRot());
+    Logger.recordOutput(
+        "Shooting/drumSetpointRotps",
+        DashboardControls.applyFlywheelLimit(DrumConstants.MaxShotVelocity));
+    Logger.recordOutput("Shooting/hoodSetpointDeg", DashboardControls.getHoodTargetDeg());
+  }
+
+  /**
+   * One readiness evaluation for this loop against the dashboard shot configuration, logging the
+   * readiness keys the operator panel consumes. Every state except UNJAM calls this exactly once
+   * per loop; UNJAM deliberately holds not-ready samples instead — a jam back-off must never be
+   * suppressed by the not-ready gate, and its quiet time must not let the stable debounce free-run.
+   */
+  private ShotReadiness.Evaluation updateReadiness() {
+    lastEvaluation = readiness.update(DrumConstants.MaxShotVelocity, hoodTargetRot());
+    Logger.recordOutput("Shooting/drumReady", lastEvaluation.drumReady());
+    Logger.recordOutput("Shooting/hoodReady", lastEvaluation.hoodReady());
+    return lastEvaluation;
+  }
+
+  /**
+   * Start jam detection from a clean baseline. Only initialize() needs a fresh debouncer; the
+   * non-feeding states keep the running one re-anchored via holdJamNotDetected().
    */
   private void resetJamDetection() {
     jamDebouncer = new Debouncer(ShootingConstants.INDEXER_JAM_DEBOUNCE_SEC, DebounceType.kRising);
   }
 
-  /** True when the indexer stator current has been above the jam threshold for the debounce. */
+  /**
+   * Feed the jam debouncer a clear sample without reading the mechanism. A kRising debouncer
+   * re-anchors its timer only on baseline (clear) samples and lets it free-run otherwise, so every
+   * non-feeding state must call this each loop: otherwise time spent spinning up, paused, or
+   * backing out a jam would silently count toward the confirmation window, and the first stall
+   * sample after feeding resumed would trip UNJAM instantly instead of having to persist for the
+   * full debounce.
+   */
+  private void holdJamNotDetected() {
+    jamDebouncer.calculate(false);
+  }
+
+  /**
+   * True when the indexer has been stalled — stator current above the jam threshold AND measured
+   * speed near zero — continuously for the debounce window. Both conditions feed the debouncer as
+   * one sample, so a single healthy-speed sample re-anchors the window, and high current at or
+   * above the near-zero speed bound can never trip UNJAM.
+   */
   private boolean isIndexerJammed() {
-    boolean jammed =
-        jamDebouncer.calculate(
-            Indexer.mInstance.getStatorCurrentAmps() > ShootingConstants.INDEXER_JAM_CURRENT_AMPS);
+    boolean stalled =
+        Indexer.mInstance.getStatorCurrentAmps() > ShootingConstants.INDEXER_JAM_CURRENT_AMPS
+            && Math.abs(Indexer.mInstance.getVelocityRotPerSec())
+                < ShootingConstants.INDEXER_JAM_MAX_VELOCITY_ROTPS;
+    boolean jammed = jamDebouncer.calculate(stalled);
     Logger.recordOutput("Shooting/indexerJammed", jammed);
     return jammed;
   }
 
   /**
    * SHOOT/RETRACT -> UNJAM when the indexer stalls. Returns true when the transition fired;
-   * remembers the interrupted state so the volley resumes exactly where it left off.
+   * remembers the interrupted state so the volley resumes exactly where it left off (through
+   * PAUSED, see unjam()). The retract timer freezes the moment the back-off starts and the
+   * readiness debounce resets, so after the back-off the shot must re-earn a fresh stable-ready
+   * window before feeding resumes.
    */
   private boolean checkJamAndStartUnjam(States resumeState) {
     if (!isIndexerJammed()) {
       return false;
     }
     stateAfterUnjam = resumeState;
+    if (retractTimerStarted) {
+      retractTimer.stop();
+    }
+    readiness.reset();
+    feedGateReleased = false;
     state = States.UNJAM;
     unjamTimer.restart();
+    writeUnjamOutputs();
     return true;
   }
 
-  /** Back the stalled fuel out of the indexer, then resume the interrupted feeding state. */
-  private void unjam() {
-    if (shouldReturnToAim()) {
-      returnToAim();
-      return;
-    }
-
-    // Keep holding the flywheel/hood and X-lock the drivetrain so shooting resumes immediately
-    // after the back-off without allowing the robot to be pushed off target.
+  /** Reverse only the feeder/indexer while holding the shooter targets during UNJAM. */
+  private void writeUnjamOutputs() {
     prepareShooter();
-    aimDrive();
     IntakeRoller.mInstance.setV(0);
     Feeder.mInstance.setV(-ShootingConstants.UNJAM_Feeder_Current.getAsDouble());
     Indexer.mInstance.setVelocityRotPerSec(-ShootingConstants.UNJAM_INDEXER_Current.getAsDouble());
     IntakeDeploy.mInstance.setPositionCentimeter(55);
+  }
 
-    if (unjamTimer.hasElapsed(ShootingConstants.UNJAM_DURATION_SEC.getAsDouble())) {
-      resetJamDetection();
-      state = stateAfterUnjam;
+  /**
+   * Back the stalled fuel out of the indexer, then re-gate through PAUSED: forward feeding normally
+   * resumes only once the flywheel is stable-ready again, or immediately when force-feed is already
+   * active. The back-off itself always completes regardless of readiness.
+   */
+  private void unjam() {
+    // Back-off time must not pre-fill the next jam confirmation window, and it is not gate
+    // waiting either: pause (not clear) the accumulated force-feed wait.
+    holdJamNotDetected();
+    pauseGateWait();
+    if (!unjamTimer.hasElapsed(ShootingConstants.UNJAM_DURATION_SEC.getAsDouble())) {
+      writeUnjamOutputs();
+      return;
     }
-  }
 
-  /** Stop feeding and return to AIM after the driver moves or the chassis drifts during SHOOT. */
-  private void returnToAim() {
-    state = States.AIM;
-    retractTimerStarted = false;
-    retractTimer.stop();
-    retractTimer.reset();
-    readyDebouncer = new Debouncer(ShootingConstants.READY_DEBOUNCE_SEC, DebounceType.kRising);
-    resetJamDetection();
-    angleController.reset(
-        Drive.mInstance.getRotation().getRadians(),
-        Drive.mInstance.getChassisSpeeds().omegaRadiansPerSecond);
-    IntakeRoller.mInstance.setV(0);
-    Indexer.mInstance.setV(0);
-    Feeder.mInstance.setV(0);
-  }
-
-  /** True when SHOOT/RETRACT should abort back to AIM because the chassis is moving. */
-  private boolean shouldReturnToAim() {
-    return !isChassisStopped();
-  }
-
-  private void aim() {
-    prepareShooter();
-    aimDrive();
-    // Keep the feed path stopped until everything is on target.
-    IntakeRoller.mInstance.setV(0);
-    Indexer.mInstance.setV(0);
-    Feeder.mInstance.setV(0);
-
-    if (readyDebouncer.calculate(isReadyToShoot())) {
-      state = States.SHOOT;
-    }
+    enterPause(stateAfterUnjam);
+    holdPauseOutputs();
   }
 
   /** Drive the full feed path (intake roller, indexer, feeder) at the tuned shooting speeds. */
   private void runFeed() {
+    if (IntakeDeploy.mInstance.getPositionCentimeter() <= 30) {
+      IntakeRoller.mInstance.setVelocityRotPerSec(0);
+    } else {
+      IntakeRoller.mInstance.setVelocityRotPerSec(
+          ShootingConstants.IntakeRollerRotpsTunable.getAsDouble());
+    }
     if (!isEnergySave) {
-      if (IntakeDeploy.mInstance.getPositionCentimeter() <= 30) {
-        IntakeRoller.mInstance.setVelocityRotPerSec(0);
-      } else {
-        IntakeRoller.mInstance.setVelocityRotPerSec(
-            ShootingConstants.IntakeRollerRotpsTunable.getAsDouble());
-      }
       Indexer.mInstance.setVelocityRotPerSec(ShootingConstants.IndexerRotpsTunable.getAsDouble());
       Feeder.mInstance.setVelocityRotPerSec(ShootingConstants.FeederRotpsTunable.getAsDouble());
     } else {
-      if (IntakeDeploy.mInstance.getPositionCentimeter() <= 30) {
-        IntakeRoller.mInstance.setVelocityRotPerSec(0);
-      } else {
-        IntakeRoller.mInstance.setVelocityRotPerSec(
-            ShootingConstants.IntakeRollerRotpsTunable.getAsDouble());
-      }
-      // Indexer.mInstance。;
       Indexer.mInstance.setCurrent(50);
-      ;
       Feeder.mInstance.setCurrent(50);
-      ;
     }
   }
 
-  private boolean canRange() {
-    return !FeedPath.mInstance.HopperFilled();
-  }
-
-  private void shoot() {
-    if (shouldReturnToAim()) {
-      returnToAim();
-      return;
-    }
-    if (checkJamAndStartUnjam(States.SHOOT)) {
-      return;
-    }
-
-    // Lock the wheels once feeding begins so the robot cannot be pushed off its aimed heading.
-    prepareShooter();
-    aimDrive();
-    runFeed();
-
-    // Once a long-range CANrange reading is seen, start the timer and retract after it expires.
+  /** Start the retract delay on the first feed and resume it after a 0% pause or UNJAM. */
+  private void startOrResumeRetractTimer() {
     if (!retractTimerStarted) {
       retractTimer.restart();
       retractTimerStarted = true;
+    } else {
+      retractTimer.start();
     }
-    if (retractTimerStarted
-        && retractTimer.hasElapsed(ShootingConstants.RETRACT_DELAY_SEC.getAsDouble())) {
+  }
+
+  private void shoot() {
+    if (checkJamAndStartUnjam(States.SHOOT)) {
+      return;
+    }
+    // A 0% limit always pauses, even after the force-feed timeout: the operator is deliberately
+    // holding the drum stopped.
+    if (lastEvaluation.flywheelZero()) {
+      feedGateReleased = false;
+      enterPause(States.SHOOT);
+      holdPauseOutputs();
+      holdJamNotDetected();
+      return;
+    }
+
+    pauseGateWait();
+    prepareShooter();
+    runFeed();
+    startOrResumeRetractTimer();
+    if (retractTimer.hasElapsed(ShootingConstants.RETRACT_DELAY_SEC.getAsDouble())) {
       state = States.RETRACT;
     }
   }
 
   private void retract() {
-    if (shouldReturnToAim()) {
-      returnToAim();
-      return;
-    }
     if (checkJamAndStartUnjam(States.RETRACT)) {
       return;
     }
+    if (lastEvaluation.flywheelZero()) {
+      feedGateReleased = false;
+      enterPause(States.RETRACT);
+      holdPauseOutputs();
+      holdJamNotDetected();
+      return;
+    }
 
-    // Keep shooting and X-locking the drivetrain while pulling the intake back.
+    pauseGateWait();
     prepareShooter();
-    aimDrive();
     runFeed();
+    startOrResumeRetractTimer();
     IntakeDeploy.mInstance.setPositionCentimeter(
         ShootingConstants.INTAKE_RETRACT_POSITION_CM.getAsDouble(), 80, 1000, 0);
   }
 
+  /**
+   * Freeze the volley exactly where it is: remember the feeding state to resume and freeze the
+   * retract timer mid-count (Timer.start() on resume picks the accumulated count back up, so paused
+   * time never counts toward the retract delay).
+   */
+  private void enterPause(States resume) {
+    stateAfterPause = resume;
+    if (retractTimerStarted) {
+      retractTimer.stop();
+    }
+    state = States.PAUSED;
+  }
+
+  /** Stop only the feed path; the drum/hood and any active retract keep their targets. */
+  private void holdPauseOutputs() {
+    prepareShooter();
+    IntakeRoller.mInstance.setV(0);
+    Indexer.mInstance.setV(0);
+    Feeder.mInstance.setV(0);
+    if (stateAfterPause == States.RETRACT) {
+      IntakeDeploy.mInstance.setPositionCentimeter(
+          ShootingConstants.INTAKE_RETRACT_POSITION_CM.getAsDouble(), 80, 1000, 0);
+    }
+  }
+
+  /** Hold at 0% or while a recovery path must re-earn the startup gate. */
+  private void paused() {
+    if (lastEvaluation.flywheelZero()) {
+      feedGateReleased = false;
+      trackGateWait(false); // a 0% limit never accumulates toward the force-feed timeout
+      holdPauseOutputs();
+      holdJamNotDetected();
+      return;
+    }
+    if (!forceFeedActive && !feedGateReleased && !lastEvaluation.stableReady()) {
+      // A recovery path still waiting at a positive limit accumulates toward the same timeout.
+      trackGateWait(true);
+      holdPauseOutputs();
+      holdJamNotDetected();
+      if (forceFeedActive) {
+        feedGateReleased = true;
+        resumeFromPause();
+      }
+      return;
+    }
+
+    feedGateReleased = true;
+    resumeFromPause();
+  }
+
+  /** Restore the remembered feeding state from PAUSED on this loop. */
+  private void resumeFromPause() {
+    pauseGateWait();
+    state = stateAfterPause;
+    if (state == States.RETRACT) {
+      retract();
+    } else {
+      shoot();
+    }
+  }
+
+  /** Hold the shooter on target with the feed path stopped until the flywheel is stable-ready. */
+  private void spinUp() {
+    prepareShooter();
+    IntakeRoller.mInstance.setV(0);
+    Indexer.mInstance.setV(0);
+    Feeder.mInstance.setV(0);
+    // Spin-up is not feeding: keep the jam debouncer anchored, or a long real spin-up would
+    // pre-fill the confirmation window and the first stall sample would trip UNJAM.
+    holdJamNotDetected();
+
+    if (lastEvaluation.stableReady()) {
+      feedGateReleased = true;
+      state = States.SHOOT;
+      return;
+    }
+    // Waiting at a positive limit accumulates toward the force-feed timeout (0% does not); once
+    // it elapses the volley starts feeding even though the flywheel never reached its target.
+    trackGateWait(!lastEvaluation.flywheelZero());
+    if (forceFeedActive) {
+      feedGateReleased = true;
+      state = States.SHOOT;
+    }
+  }
+
+  /** The blocked reason for a non-feeding, non-unjam loop. */
+  private String pausedReason() {
+    if (lastEvaluation.flywheelZero()) {
+      return ShotReadiness.REASON_FLYWHEEL_ZERO;
+    }
+    return lastEvaluation.drumReady()
+        ? ShotReadiness.REASON_STABILIZING // at speed but inside the debounce window
+        : ShotReadiness.REASON_DRUM_NOT_AT_SPEED;
+  }
+
+  private OperatorStatus.Action pausedAction() {
+    return lastEvaluation.flywheelZero()
+        ? OperatorStatus.Action.WAITING_RECOVERY
+        : OperatorStatus.Action.SPINNING_UP;
+  }
+
   @Override
   public void execute() {
+    // UNJAM never evaluates readiness: the back-off must not be suppressed by the not-ready gate,
+    // and its quiet time must not let the stable debounce free-run.
+    if (state == States.UNJAM) {
+      readiness.holdNotReady();
+    } else {
+      updateReadiness();
+    }
     switch (state) {
-      case AIM -> aim();
+      case SPIN_UP -> spinUp();
       case SHOOT -> shoot();
       case RETRACT -> retract();
+      case PAUSED -> paused();
       case UNJAM -> unjam();
     }
+    // SPIN_UP and PAUSED report no ball flow; UNJAM is a local feeder/indexer reverse.
+    switch (state) {
+      case SHOOT, RETRACT -> BallFlowTracker.report(BallFlowTracker.FlowKind.FEED);
+      case UNJAM -> BallFlowTracker.report(BallFlowTracker.FlowKind.LOCAL_REVERSE);
+      case SPIN_UP, PAUSED -> {}
+    }
+    // Report the action produced by this execute, including immediate pause/recovery transitions.
+    switch (state) {
+      case SHOOT, RETRACT -> OperatorStatus.report(OperatorStatus.Action.FEEDING);
+      case SPIN_UP -> OperatorStatus.report(OperatorStatus.Action.SPINNING_UP);
+      case PAUSED -> OperatorStatus.report(pausedAction());
+      case UNJAM -> OperatorStatus.report(OperatorStatus.Action.CLEARING_JAM);
+    }
+    // The panel decision follows the actual outputs, never the hood diagnostic.
+    switch (state) {
+      case SHOOT, RETRACT -> OperatorStatus.reportFeedDecision(true, ShotReadiness.REASON_NONE);
+      case SPIN_UP, PAUSED -> OperatorStatus.reportFeedDecision(false, pausedReason());
+      case UNJAM -> OperatorStatus.reportFeedDecision(false, ShotReadiness.REASON_CLEARING_JAM);
+    }
+    Logger.recordOutput("Shooting/state", state.toString());
+    Logger.recordOutput("Shooting/stableReady", lastEvaluation.stableReady());
+    Logger.recordOutput("Shooting/forceFeed", forceFeedActive);
   }
 
   @Override
@@ -424,12 +479,13 @@ public class Shooting extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    Drum.mInstance.setVelocityRotPerSec(DrumConstants.StowVelocity);
-    Hood.mInstance.setPositionRot(0);
+    OperatorStatus.clearFeedDecision();
+    // Stop, not stow: no standing velocity request may remain, or re-enabling the robot would
+    // spin the drum back up with nobody touching the controls.
+    Drum.mInstance.stop();
     IntakeRoller.mInstance.stop();
     IntakeDeploy.mInstance.setPositionCentimeter(IntakeDeployConstants.IntakeOutPosition);
     Indexer.mInstance.stop();
     Feeder.mInstance.stop();
-    Drive.mInstance.stop();
   }
 }

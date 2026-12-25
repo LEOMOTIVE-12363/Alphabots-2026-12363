@@ -46,9 +46,10 @@ import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.robot.Constants;
 import frc.robot.Constants.Mode;
 import frc.robot.FieldLayout;
-import frc.robot.commands.FerryCommand.FerryConstants;
+import frc.robot.commands.match.FerryCommand.FerryConstants;
 import frc.robot.generated.TunerConstants;
 import frc.robot.simulation.MapleSimArena;
+import frc.robot.util.DashboardControls;
 import frc.robot.util.LocalADStarAK;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -99,6 +100,7 @@ public class Drive extends SubsystemBase {
       new Alert("Disconnected gyro, using kinematics as fallback.", AlertType.kError);
 
   private SwerveDriveKinematics kinematics = new SwerveDriveKinematics(getModuleTranslations());
+  private final StartupAlignGate startupAlignGate = new StartupAlignGate();
   private Rotation2d rawGyroRotation = Rotation2d.kZero;
   private SwerveModulePosition[] lastModulePositions = // For delta tracking
       new SwerveModulePosition[] {
@@ -147,7 +149,7 @@ public class Drive extends SubsystemBase {
         this::getPose,
         this::setPose,
         this::getChassisSpeeds,
-        this::runVelocity,
+        (speeds) -> this.runVelocity(speeds),
         new PPHolonomicDriveController(
             // Translation was oscillating around the trajectory at kP=5.0. Lower proportional
             // correction plus light derivative damping produces a smoother response without
@@ -201,6 +203,7 @@ public class Drive extends SubsystemBase {
       for (var module : modules) {
         module.stop();
       }
+      startupAlignGate.reset();
     }
 
     // Log empty setpoint states when disabled
@@ -271,10 +274,53 @@ public class Drive extends SubsystemBase {
    * @param speeds Speeds in meters/sec
    */
   public void runVelocity(ChassisSpeeds speeds) {
+    runVelocity(speeds, true);
+  }
+
+  /**
+   * Runs the drive at the desired velocity. Dashboard drive/turn limits apply only in Demo mode;
+   * the startup steer-alignment gate also runs only in Demo mode so Match driving stays identical
+   * to the main competition code.
+   */
+  public void runVelocity(ChassisSpeeds speeds, boolean allowStartupAlign) {
+    speeds = DashboardControls.applyDriveLimits(speeds);
+
     // Calculate module setpoints
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
     SwerveModuleState[] setpointStates = kinematics.toSwerveModuleStates(discreteSpeeds);
     SwerveDriveKinematics.desaturateWheelSpeeds(setpointStates, TunerConstants.kSpeedAt12Volts);
+
+    boolean gateAllowed = allowStartupAlign && DashboardControls.isDemoMode();
+    boolean translationCommanded =
+        Math.abs(discreteSpeeds.vxMetersPerSecond) > 1e-6
+            || Math.abs(discreteSpeeds.vyMetersPerSecond) > 1e-6;
+    boolean allSteerAnglesAligned = true;
+    for (int i = 0; i < 4; i++) {
+      if (StartupAlignGate.optimizedSteerErrorRad(setpointStates[i].angle, modules[i].getAngle())
+          > StartupAlignGate.ALIGN_TOLERANCE_RAD) {
+        allSteerAnglesAligned = false;
+        break;
+      }
+    }
+    ChassisSpeeds measuredSpeeds = getChassisSpeeds();
+    boolean measuredAtRest =
+        Math.abs(measuredSpeeds.vxMetersPerSecond) < StartupAlignGate.REST_LINEAR_SPEED_MPS
+            && Math.abs(measuredSpeeds.vyMetersPerSecond) < StartupAlignGate.REST_LINEAR_SPEED_MPS
+            && Math.abs(measuredSpeeds.omegaRadiansPerSecond)
+                < StartupAlignGate.REST_ANGULAR_SPEED_RADPS;
+    boolean holdStartupDrive =
+        startupAlignGate.shouldHoldDrive(
+            Logger.getTimestamp() * 1e-6,
+            translationCommanded,
+            gateAllowed,
+            measuredAtRest,
+            allSteerAnglesAligned);
+    Logger.recordOutput("Drive/StartupAlignHold", holdStartupDrive);
+    if (holdStartupDrive) {
+      for (int i = 0; i < 4; i++) {
+        setpointStates[i].speedMetersPerSecond = 0.0;
+      }
+    }
 
     // Log unoptimized setpoints and setpoint speeds
     Logger.recordOutput("SwerveStates/Setpoints", setpointStates);
@@ -310,6 +356,7 @@ public class Drive extends SubsystemBase {
    */
   public void runVelocityWithCenterOfRotation(
       ChassisSpeeds speeds, Translation2d centerOfRotation) {
+    speeds = DashboardControls.applyDriveLimits(speeds);
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
     SwerveModuleState[] setpointStates =
         kinematics.toSwerveModuleStates(discreteSpeeds, centerOfRotation);

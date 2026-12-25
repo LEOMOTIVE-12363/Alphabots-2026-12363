@@ -12,6 +12,12 @@ import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import frc.lib.rebuilt.ShiftUtil;
 import frc.robot.simulation.FuelSimulation;
 import frc.robot.simulation.MapleSimArena;
+import frc.robot.subsystems.Drum.Drum;
+import frc.robot.subsystems.Feeder.Feeder;
+import frc.robot.subsystems.Indexer.Indexer;
+import frc.robot.subsystems.IntakeRoller.IntakeRoller;
+import frc.robot.util.DashboardControls;
+import frc.robot.util.OperatorStatus;
 import org.littletonrobotics.junction.LogFileUtil;
 import org.littletonrobotics.junction.LoggedRobot;
 import org.littletonrobotics.junction.Logger;
@@ -31,7 +37,6 @@ public class Robot extends LoggedRobot {
   private int dashboardPublishCounter = 0;
 
   public Robot() {
-    // Record metadata
     Logger.recordMetadata("ProjectName", BuildConstants.MAVEN_NAME);
     Logger.recordMetadata("BuildDate", BuildConstants.BUILD_DATE);
     Logger.recordMetadata("GitSHA", BuildConstants.GIT_SHA);
@@ -45,86 +50,79 @@ public class Robot extends LoggedRobot {
           default -> "Unknown";
         });
 
-    // Set up data receivers & replay source
     switch (Constants.currentMode) {
       case REAL:
-        // Running on a real robot, log to a USB stick ("/U/logs")
         Logger.addDataReceiver(new WPILOGWriter());
         Logger.addDataReceiver(new NT4Publisher());
         break;
 
       case SIM:
-        // Running a physics simulator, log to NT
         Logger.addDataReceiver(new NT4Publisher());
         break;
 
       case REPLAY:
-        // Replaying a log, set up replay source
-        setUseTiming(false); // Run as fast as possible
+        setUseTiming(false);
         String logPath = LogFileUtil.findReplayLog();
         Logger.setReplaySource(new WPILOGReader(logPath));
         Logger.addDataReceiver(new WPILOGWriter(LogFileUtil.addPathSuffix(logPath, "_sim")));
         break;
     }
 
-    // Start AdvantageKit logger
     Logger.start();
 
-    // Instantiate our RobotContainer. This will perform all our button bindings,
-    // and put our autonomous chooser on the dashboard.
+    // Restore saved Elastic settings (including Demo/Match mode and LED choices) before building
+    // the container so subsystems, choosers and default commands start in the saved mode.
+    DashboardControls.applySavedSettings();
     robotContainer = new RobotContainer();
   }
 
   /** This function is called periodically during all modes. */
   @Override
   public void robotPeriodic() {
-    // Optionally switch the thread to high priority to improve loop
-    // timing (see the template project documentation for details)
-    // Keep this disabled: at RT priority 99 any long loop (boot config flash, GC pause)
-    // starves the NI NetComm and Phoenix threads — all CANivore signals go stale and the
-    // Driver Station drops comms until the loop yields.
-    // Threads.setCurrentThreadPriority(true, 99);
+    // Poll Elastic mode selection before button/scheduler polling; mode switches are only applied
+    // while Disabled and cancel stale commands before new-mode triggers are evaluated.
+    robotContainer.pollRobotMode();
 
-    // Runs the Scheduler. This is responsible for polling buttons, adding
-    // newly-scheduled commands, running already-scheduled commands, removing
-    // finished or interrupted commands, and running subsystem periodic() methods.
-    // This must be called from the robot's periodic block in order for anything in
-    // the Command-based framework to work.
     CommandScheduler.getInstance().run();
 
-    // Dashboard data only needs human-display frequency. The RIO trace showed NetworkTables
-    // serialization taking 20-40 ms, so publish these values at 10 Hz instead of every loop.
+    OperatorStatus.update();
+
+    // Dashboard data only needs human-display frequency (10 Hz), avoiding NT serialization spikes.
     if (++dashboardPublishCounter >= 5) {
       dashboardPublishCounter = 0;
       robotContainer.updateDashboardOutputs();
+      OperatorStatus.publish(RobotContainer.CONTROLLER_PORT);
       ShiftUtil.publishShiftInfo();
     }
 
-    // SHIFT tracking remains in the 50 Hz AdvantageKit log for replay review.
     ShiftUtil.ShiftInfo shiftInfo = ShiftUtil.getOfficialShiftInfo();
     Logger.recordOutput("Shift/CurrentShift", shiftInfo.currentShift());
     Logger.recordOutput("Shift/Active", shiftInfo.active());
     Logger.recordOutput("Shift/ElapsedTime", shiftInfo.elapsedTime());
     Logger.recordOutput("Shift/RemainingTime", shiftInfo.remainingTime());
 
-    // Return to non-RT thread priority (do not modify the first argument)
-    // Threads.setCurrentThreadPriority(false, 10);
+    DashboardControls.logEffectiveValues();
+    DashboardControls.persistIfChanged();
   }
 
   /** This function is called once when the robot is disabled. */
   @Override
-  public void disabledInit() {}
+  public void disabledInit() {
+    // Never re-enable into a standing shooter or reverse-eject request.
+    Drum.mInstance.stop();
+    Indexer.mInstance.setV(0);
+    Feeder.mInstance.setV(0);
+    IntakeRoller.mInstance.setV(0);
+  }
 
   /** This function is called periodically when disabled. */
   @Override
   public void disabledPeriodic() {}
 
-  /** This autonomous runs the autonomous command selected by your {@link RobotContainer} class. */
+  /** Schedules the selected Match autonomous in Match mode; Demo mode has no autonomous command. */
   @Override
   public void autonomousInit() {
     autonomousCommand = robotContainer.getAutonomousCommand();
-
-    // schedule the autonomous command (example)
     if (autonomousCommand != null) {
       CommandScheduler.getInstance().schedule(autonomousCommand);
     }
@@ -137,15 +135,9 @@ public class Robot extends LoggedRobot {
   /** This function is called once when teleop is enabled. */
   @Override
   public void teleopInit() {
-    // This makes sure that the autonomous stops running when
-    // teleop starts running. If you want the autonomous to
-    // continue until interrupted by another command, remove
-    // this line or comment it out.
     if (autonomousCommand != null) {
       autonomousCommand.cancel();
     }
-
-    // Start the SHIFT timer at the beginning of teleop.
     ShiftUtil.initialize();
   }
 
@@ -156,7 +148,6 @@ public class Robot extends LoggedRobot {
   /** This function is called once when test mode is enabled. */
   @Override
   public void testInit() {
-    // Cancels all running commands at the start of test mode.
     CommandScheduler.getInstance().cancelAll();
   }
 
