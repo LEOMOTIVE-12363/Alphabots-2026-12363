@@ -17,7 +17,7 @@
 | 模式 | Elastic `Robot Mode` 选项 | 行为 |
 |---|---|---|
 | **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；不启用视觉里程计融合、无自动程序（teleop-only） |
-| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡）、比赛版 `Manual` 与 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
+| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡；按住 X 为省电射球 `Shooting(true)`）、比赛版 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
 
 切换规则与安全边界：
 
@@ -32,11 +32,11 @@
 |---|---|
 | 左摇杆 X/Y、右摇杆 X | 场相对平移驾驶 / 旋转（Demo 带直行航向保持与起步转向对齐；Match 为比赛驾驶） |
 | **RB（右肩键）按住** | Demo：`Shooting(false)` 演示射球（松键停）；Match：无绑定（不动作） |
-| **A 按住** | 节能射球（Demo / Match 各自对应模式的节能射球实现） |
+| **A 按住** | Demo：`Shooting(true)` 节能演示射球（松键停）；Match：无绑定（不动作） |
 | **LT（左扳机）按住** | 吸球 `IntakeCommand`（松键停止） |
 | **RT（右扳机）按住** | Demo：Indexer + Feeder 反转吐料（-3V），松开归零；Match：本方 HUB 一侧 `Shooting` 自动瞄准射球 / 非本方区域 `Ferry` 自动瞄准摆渡（松键停止）。松开或 Disable 均强制清零防卡 |
-| **LB（左肩键）按住** | Indexer + Feeder + 吸球滚轮全链反转（-3V），松开归零；Disable 也会强制清零 |
-| **X 按住** | `Manual` 手动机构控制（Demo / Match 各自对应版本） |
+| **LB（左肩键）按住** | Indexer + Feeder + 吸球滚轮全链反转（-3V）吐球，松开归零；Disable 也会强制清零 |
+| **X 按住** | Demo：`Manual` 手动机构控制（固定转速/角度参数）；Match：省电（节能）自动瞄准射球 `Shooting(true, ...)`（松键停止） |
 | **Y 按下** | Hood 归零 + 吸球臂向外归零（撞硬限位电流检测） |
 | **十字键左 按下** | 吸球臂向内归零 |
 | **B 按下** | 航向角归 0°（红方 180°）、保持当前位置不变（Disabled 下也可生效） |

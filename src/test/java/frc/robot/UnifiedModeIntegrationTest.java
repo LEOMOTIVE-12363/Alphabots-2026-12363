@@ -21,6 +21,7 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import frc.lib.rebuilt.ShiftUtil;
+import frc.robot.commands.match.ShootingCommand.ShootingConstants;
 import frc.robot.simulation.MapleSimArena;
 import frc.robot.subsystems.Drum.Drum;
 import frc.robot.subsystems.Feeder.Feeder;
@@ -474,24 +475,41 @@ class UnifiedModeIntegrationTest {
     assertEquals(driveDefaultBefore, Drive.mInstance.getDefaultCommand());
     release(BUTTON_RB);
 
-    // Match: A -> match Shooting, X -> match Manual, LT -> match IntakeCommand.
+    // Match: X -> match energy-save Shooting(true), A unbound, LT -> match IntakeCommand.
     selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
     DriverStationSim.setEnabled(true);
-    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+    DriverStationSim.notifyNewData();
+    Pose2d matchPose = new Pose2d(3.0, 4.0, Rotation2d.kZero);
+    Drive.mInstance.setPose(matchPose);
     settle(6);
 
-    press(BUTTON_A);
+    press(BUTTON_X);
     assertNotNull(SCHEDULER.requiring(Drum.mInstance));
     assertEquals(
         "frc.robot.commands.match.ShootingCommand.Shooting",
         SCHEDULER.requiring(Drum.mInstance).getClass().getName());
-    release(BUTTON_A);
-
-    press(BUTTON_X);
+    Drum.mInstance.periodic();
+    double hubDistance =
+        Drive.mInstance
+            .getPose()
+            .getTranslation()
+            .getDistance(Constants.FieldConstants.BLUE_HUB_LOCATION);
+    double expectedEnergySaveRotps =
+        ShootingConstants.distanceToShooterRotps.get(hubDistance)
+            * ShootingConstants.kSpeed.getAsDouble()
+            * 1.008;
     assertEquals(
-        "frc.robot.commands.match.ManualCommand.Manual",
-        SCHEDULER.requiring(Drum.mInstance).getClass().getName());
+        expectedEnergySaveRotps,
+        Drum.mInstance.getVelocitySetpointRotPerSec(),
+        EPS,
+        "Match X must run energy-save Shooting(true) with the 1.008 flywheel factor");
     release(BUTTON_X);
+
+    press(BUTTON_A);
+    assertNull(
+        SCHEDULER.requiring(Drum.mInstance), "Match A must be unbound and not start shooting");
+    release(BUTTON_A);
 
     DriverStationSim.setJoystickAxis(PORT, AXIS_LEFT_TRIGGER, 0.6);
     settle(3);

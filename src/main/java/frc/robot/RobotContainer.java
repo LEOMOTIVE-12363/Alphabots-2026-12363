@@ -55,9 +55,9 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  *
  * <ul>
  *   <li>RB: Demo shooting (Elastic limits) in Demo; unbound in Match
- *   <li>A: Energy-save shooting (mode-appropriate implementation)
+ *   <li>A: Energy-save shooting in Demo; unbound in Match
  *   <li>LT (hold): Intake; RT (hold): Match shoot/ferry auto-aim, Demo reverse eject; LB (hold):
- *       reverse eject; X (hold): Manual (mode-appropriate)
+ *       reverse eject; X (hold): Manual in Demo, energy-save auto-aim shooting in Match
  *   <li>Y: Hood + intake-outward homing; D-pad Left: intake-inward homing; B: heading reset (works
  *       while disabled)
  *   <li>D-pad Up/Down: Demo flywheel limit +-5% in Demo; Match kSpeed +-0.01 in Match
@@ -330,7 +330,7 @@ public class RobotContainer {
                     })
                 .ignoringDisable(true));
 
-    // ---- Shooting: Match RT, Demo RB, and A use mode-specific implementations ----
+    // ---- Shooting: Match RT shoot/ferry, Demo RB demo shooting, Demo A energy-save ----
     controller.rightTrigger().and(this::isMatchMode).whileTrue(shootOrFerryCommand());
     controller
         .rightBumper()
@@ -341,10 +341,6 @@ public class RobotContainer {
         .a()
         .and(this::isDemoMode)
         .whileTrue(new frc.robot.commands.ShootingCommand.Shooting(true));
-    controller
-        .a()
-        .and(this::isMatchMode)
-        .whileTrue(new Shooting(true, () -> -controller.getLeftY(), () -> -controller.getLeftX()));
 
     // ---- Intake on LT (hold) ----
     controller
@@ -356,12 +352,12 @@ public class RobotContainer {
         .and(this::isMatchMode)
         .whileTrue(new frc.robot.commands.match.IntakeCommand.IntakeCommand());
 
-    // ---- Manual on X (hold) ----
+    // ---- X (hold): Manual in Demo, energy-save auto-aim shooting in Match; Match A unbound ----
     controller.x().and(this::isDemoMode).whileTrue(new frc.robot.commands.ManualCommand.Manual());
     controller
         .x()
         .and(this::isMatchMode)
-        .whileTrue(new frc.robot.commands.match.ManualCommand.Manual());
+        .whileTrue(new Shooting(true, () -> -controller.getLeftY(), () -> -controller.getLeftX()));
 
     // ---- D-pad Up/Down: Demo flywheel limit % in Demo, Match kSpeed in Match ----
     controller

@@ -17,7 +17,7 @@ This repository combines the former demo and competition code lines into a singl
 | Mode | Elastic `Robot Mode` value | Behavior |
 |---|---|---|
 | **Demo** | `Demo` | Demo shooting (`Shooting` driven by Elastic `Flywheel Speed Limit (%)` and `Hood Angle (%)`, no auto-aim), Demo `Manual` and `IntakeCommand`; LED strip themes/effects active; Drive / Turn / Flywheel dashboard speed limits active; `Back` / `Start` cycle LED theme / idle effect; vision pose fusion disabled; no autonomous routines (teleop-only) |
-| **Match** | `Match` | Competition shooting (Limelight MegaTag2 vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area), Match `Manual` and `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
+| **Match** | `Match` | Competition shooting (Limelight MegaTag2 vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area; hold X for energy-save `Shooting(true)`), Match `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
 
 Switching rules and safety:
 
@@ -32,11 +32,11 @@ Switching rules and safety:
 |---|---|
 | Left X/Y, Right X | Field-relative translation / rotation (Demo keeps straight-line heading hold & startup steer alignment; Match uses main drive) |
 | **RB (right bumper) hold** | Demo: `Shooting(false)` demo shot; Match: unbound (no action) |
-| **A hold** | Energy-save shooting (mode-specific implementation) |
+| **A hold** | Demo: `Shooting(true)` energy-save demo shot; Match: unbound (no action) |
 | **LT (left trigger) hold** | Intake (`IntakeCommand`, release stops) |
 | **RT (right trigger) hold** | Demo: Indexer + Feeder reverse eject (-3V), zero on release; Match: auto-aim `Shooting` on the HUB alliance side / auto-aim `Ferry` outside it (release stops). Release and Disable both force outputs to zero |
-| **LB (left bumper) hold** | IntakeRoller + Indexer + Feeder reverse (-3V), zero on release; also cleared on Disable |
-| **X hold** | `Manual` (mode-specific implementation) |
+| **LB (left bumper) hold** | IntakeRoller + Indexer + Feeder reverse (-3V) eject, zero on release; also cleared on Disable |
+| **X hold** | Demo: `Manual` (fixed tunable speed/angle); Match: energy-save auto-aim shooting `Shooting(true, ...)` (release stops) |
 | **Y press** | Hood homing + IntakeDeploy outward homing (current-spike hard-stop detection) |
 | **D-pad Left press** | IntakeDeploy inward homing |
 | **B press** | Reset heading to 0° (180° on Red), keep position (works while Disabled too) |
