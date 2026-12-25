@@ -45,20 +45,40 @@ public final class ShootingConstants {
   // overshoot from 3.5 rad/s). 10 leaves headroom so the profile brakes early enough.
   public static final double AIM_MAX_ACCELERATION_RAD_PER_SEC2 = 10.0;
 
-  // Indexer jam detection during SHOOT/RETRACT: stator current continuously above this threshold
-  // for the debounce time means a ball is stalled against the indexer (free-running feed draws far
-  // less; the config's stator limit is 100 A so a true stall does reach 90). NOTE: only the normal
-  // velocity-closed-loop feed can trip this — energy-save mode drives the indexer at 50 A torque
-  // current, which caps stator current below the threshold.
-  public static final double INDEXER_JAM_CURRENT_AMPS = 90.0;
-  public static final double INDEXER_JAM_DEBOUNCE_SEC = 0.2;
-  // Unjam response: run the indexer backwards at this speed for this long, then resume the volley.
+  // Feed jam detection during SHOOT/RETRACT (normal velocity-closed-loop feed). Two independent
+  // triggers, whichever fires first enters UNJAM:
+  // 1) Current stall: max stator current across BOTH indexer motors and BOTH feeder motors stays
+  //    above INDEXER_JAM_CURRENT_AMPS for INDEXER_JAM_DEBOUNCE_SEC. Energy-save mode commands 50 A
+  //    torque current so it stays below this threshold.
+  // 2) Feeder velocity stall: feeder velocity setpoint exceeds FEED_STALL_MIN_SETPOINT_ROTPS while
+  //    measured feeder speed stays below FEED_STALL_VELOCITY_ROTPS for FEED_STALL_DEBOUNCE_SEC.
+  //    Field logs showed smooth shots never stay below 25 rot/s for 0.4 s after ramp-up, whereas
+  //    wedged balls stall the feeder at 2-17 rot/s for 3-6 s with oscillating currents that used to
+  //    reset a single 90 A / 0.2 s debouncer forever.
+  public static final double INDEXER_JAM_CURRENT_AMPS = 70.0;
+  public static final double INDEXER_JAM_DEBOUNCE_SEC = 0.3;
+  public static final double FEED_STALL_VELOCITY_ROTPS = 25.0;
+  public static final double FEED_STALL_MIN_SETPOINT_ROTPS = 40.0;
+  public static final double FEED_STALL_DEBOUNCE_SEC = 0.4;
+
+  // Unjam response: run the indexer backwards (rot/s, velocity setpoint) and feeder backwards at
+  // voltage (V, open-loop setV request; legacy NT key names kept for compatibility) for this long,
+  // then resume the volley.
   public static final LoggedTunableNumber UNJAM_INDEXER_Current =
       new LoggedTunableNumber("Shooting/UnjamIndexerCurrent", 50);
   public static final LoggedTunableNumber UNJAM_Feeder_Current =
-      new LoggedTunableNumber("Shooting/UnjamFeederCurrent", 30);
+      new LoggedTunableNumber("Shooting/UnjamFeederCurrent", 6.0);
   public static final LoggedTunableNumber UNJAM_DURATION_SEC =
       new LoggedTunableNumber("Shooting/UnjamDurationSec", 0.5);
+
+  // Flywheel recovery gate during SHOOT/RETRACT velocity feed: if drum speed drops more than
+  // FLYWHEEL_RECOVERY_DROP_ROTPS below target for FLYWHEEL_RECOVERY_DEBOUNCE_SEC, pause feeding so
+  // the flywheel can recover instead of stuffing more balls into a slow drum. Resumes once within
+  // FLYWHEEL_RECOVERY_RESUME_DROP_ROTPS, bounded by FLYWHEEL_RECOVERY_MAX_HOLD_SEC.
+  public static final double FLYWHEEL_RECOVERY_DROP_ROTPS = 5.0;
+  public static final double FLYWHEEL_RECOVERY_DEBOUNCE_SEC = 0.2;
+  public static final double FLYWHEEL_RECOVERY_RESUME_DROP_ROTPS = 2.0;
+  public static final double FLYWHEEL_RECOVERY_MAX_HOLD_SEC = 0.5;
 
   // Once SHOOT starts and the CANrange reports a long-distance reading, wait this long (seconds)
   // before retracting the intake.
@@ -136,18 +156,12 @@ public final class ShootingConstants {
   public static final double DRUM_SURFACE_M_PER_MOTOR_ROT =
       Math.PI * DRUM_WHEEL_DIAMETER_M * DRUM_MOTOR_TO_WHEEL_RATIO;
 
-  // THE field-calibration knob from the sim handoff, applied to the drum speed at use time
-  // (not baked into the table): balls landing SHORT -> raise, LONG -> lower. 1.0 = raw sim.
-  // Field testing (2026-07-12) found the required correction GROWS with distance — the sim's
-  // fixed 0.18 slip and drag model under-predict the far shots — so the single knob became a
-  // two-point PURE linear line through (K_NEAR_DISTANCE_M, kSpeedNear) and
-  // (K_FAR_DISTANCE_M, kSpeedFar), extrapolated without clamping on both sides, so the
-  // defaults give 1.07 @ 2 m, 1.08 @ 3 m, 1.09 @ 4 m, 1.10 @ 5 m. Same tuning rule per
-  // knob: balls SHORT at that distance -> raise, LONG -> lower.
-  public static final double K_NEAR_DISTANCE_M = 2.0;
-  public static final double K_FAR_DISTANCE_M = 3.0;
+  // Field-calibration multiplier applied to the distance table drum speed at use time (not baked
+  // into the table; energy-save multiplies an additional 1.008): balls landing SHORT -> raise,
+  // LONG -> lower. Tune live in Match with D-pad Up/Down (+-0.01) or NT key
+  // /Tuning/Shooting/kSpeedNear. Raised 1.085 -> 1.12 after 2026-12-25 practice testing.
   public static final LoggedTunableNumber kSpeed =
-      new LoggedTunableNumber("Shooting/kSpeedNear", 1.085);
+      new LoggedTunableNumber("Shooting/kSpeedNear", 1.12);
 
   // Maple-sim projectile: launch speed (m/s) = drum target rot/s × this constant.
   public static final LoggedTunableNumber SimLaunchSpeedPerDrumRotps =
@@ -169,9 +183,8 @@ public final class ShootingConstants {
 
   static {
     // Both maps hold raw sim values (kSpeed = 1) at the same distance keys; Shooting
-    // multiplies the drum speed by the distance-dependent kSpeed() ramp at use time. Keys
-    // are robot-center distances; simDrumRotps/simHoodDeg subtract the exit offset
-    // internally.
+    // multiplies the drum speed by the single kSpeed factor at use time. Keys are robot-center
+    // distances; simDrumRotps/simHoodDeg subtract the exit offset internally.
     distanceToShooterRotps.put(2.118, simDrumRotps(2.118)); // 46.97
     distanceToShooterRotps.put(2.54, simDrumRotps(2.54)); // 48.95
     distanceToShooterRotps.put(3.05, simDrumRotps(3.05)); // 51.39

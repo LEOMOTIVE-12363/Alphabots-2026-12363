@@ -17,7 +17,6 @@ import edu.wpi.first.wpilibj2.command.Command;
 import frc.robot.Constants;
 import frc.robot.subsystems.Drum.Drum;
 import frc.robot.subsystems.Drum.DrumConstants;
-import frc.robot.subsystems.FeedPath.FeedPath;
 import frc.robot.subsystems.Feeder.Feeder;
 import frc.robot.subsystems.Hood.Hood;
 import frc.robot.subsystems.Indexer.Indexer;
@@ -43,9 +42,14 @@ public class Shooting extends Command {
   private boolean retractTimerStarted;
   private boolean isEnergySave;
 
-  // Indexer jam detection: stator current must stay above the threshold for the full debounce
-  // time before UNJAM triggers (recreated whenever detection restarts, see isIndexerJammed()).
-  private Debouncer jamDebouncer;
+  // Feed jam detection: current threshold (max of indexer and feeder motors) or sustained feeder
+  // velocity stall must hold for its debounce time before UNJAM triggers (recreated on reset).
+  private Debouncer jamCurrentDebouncer;
+  private Debouncer feedStallDebouncer;
+  // Flywheel recovery hold pauses feeding briefly when drum speed sags well below target.
+  private Debouncer flywheelDropDebouncer;
+  private boolean flywheelRecovering = false;
+  private final Timer flywheelRecoveryTimer = new Timer();
   // Times the fixed backwards-run of the indexer in UNJAM.
   private final Timer unjamTimer = new Timer();
   // The feeding state (SHOOT or RETRACT) to resume once the unjam back-off finishes.
@@ -87,6 +91,9 @@ public class Shooting extends Command {
   @Override
   public void initialize() {
     state = States.AIM;
+    flywheelRecovering = false;
+    flywheelRecoveryTimer.stop();
+    flywheelRecoveryTimer.reset();
     retractTimerStarted = false;
     retractTimer.stop();
     retractTimer.reset();
@@ -240,40 +247,107 @@ public class Shooting extends Command {
     // error is measured against the moving profile setpoint and is near zero mid-turn.
     boolean aimReady = Math.abs(goalErrorRad()) < ShootingConstants.AIM_ANGLE_TOLERANCE_RAD;
     boolean chassisStopped = isChassisStopped();
+    // Never start feeding while the pose is mid-glide onto a fresh distant vision measurement
+    // (distance table lookup would otherwise use a transient wrong distance). Blind shooting is
+    // unaffected because isVisionConverging() is false when no recent vision target exists.
+    boolean poseConverged = !Drive.mInstance.isVisionConverging();
     Logger.recordOutput("Shooting/aimReady", aimReady);
     Logger.recordOutput("Shooting/hoodReady", hoodReady);
     Logger.recordOutput("Shooting/drumReady", drumReady);
     Logger.recordOutput("Shooting/chassisReady", chassisStopped);
-    return drumReady && hoodReady && aimReady && chassisStopped;
+    Logger.recordOutput("Shooting/poseConverged", poseConverged);
+    return drumReady && hoodReady && aimReady && chassisStopped && poseConverged;
   }
 
   /**
-   * Restart jam detection from a clean baseline. The debouncer must be recreated whenever detection
-   * pauses (AIM, UNJAM): a stale one that last saw "jammed" would re-trip instantly on the first
-   * sample instead of requiring the full debounce time again.
+   * Restart jam/flywheel debouncers from a clean baseline. Debouncers are recreated whenever
+   * detection pauses (AIM, UNJAM, recovery transitions) so a stale "tripped" state cannot re-fire
+   * on the first sample after a pause.
    */
   private void resetJamDetection() {
-    jamDebouncer = new Debouncer(ShootingConstants.INDEXER_JAM_DEBOUNCE_SEC, DebounceType.kRising);
+    jamCurrentDebouncer =
+        new Debouncer(ShootingConstants.INDEXER_JAM_DEBOUNCE_SEC, DebounceType.kRising);
+    feedStallDebouncer =
+        new Debouncer(ShootingConstants.FEED_STALL_DEBOUNCE_SEC, DebounceType.kRising);
+    flywheelDropDebouncer =
+        new Debouncer(ShootingConstants.FLYWHEEL_RECOVERY_DEBOUNCE_SEC, DebounceType.kRising);
   }
 
-  /** True when the indexer stator current has been above the jam threshold for the debounce. */
-  private boolean isIndexerJammed() {
-    boolean jammed =
-        jamDebouncer.calculate(
-            Indexer.mInstance.getStatorCurrentAmps() > ShootingConstants.INDEXER_JAM_CURRENT_AMPS);
+  /** Pure predicate for the feeder velocity-stall jam signature. */
+  public static boolean isFeederVelocityStalled(
+      double velocitySetpointRotps, double measuredRotps) {
+    return velocitySetpointRotps > ShootingConstants.FEED_STALL_MIN_SETPOINT_ROTPS
+        && measuredRotps < ShootingConstants.FEED_STALL_VELOCITY_ROTPS;
+  }
+
+  /** True when current threshold or sustained feeder low-speed stall trips its debouncer. */
+  private boolean isFeedJammed() {
+    double maxIndexerCurrent = Indexer.mInstance.getMaxStatorCurrentAmps();
+    double maxFeederCurrent = Feeder.mInstance.getMaxStatorCurrentAmps();
+    boolean overCurrent =
+        Math.max(maxIndexerCurrent, maxFeederCurrent) > ShootingConstants.INDEXER_JAM_CURRENT_AMPS;
+    boolean velocityStall =
+        isFeederVelocityStalled(
+            Feeder.mInstance.getVelocitySetpointRotPerSec(),
+            Feeder.mInstance.getVelocityRotPerSec());
+    boolean currentTripped = jamCurrentDebouncer.calculate(overCurrent);
+    boolean stallTripped = feedStallDebouncer.calculate(velocityStall);
+    boolean jammed = currentTripped || stallTripped;
     Logger.recordOutput("Shooting/indexerJammed", jammed);
+    Logger.recordOutput("Shooting/currentJamTripped", currentTripped);
+    Logger.recordOutput("Shooting/feederVelocityStallTripped", stallTripped);
     return jammed;
   }
 
   /**
-   * SHOOT/RETRACT -> UNJAM when the indexer stalls. Returns true when the transition fired;
+   * Decides whether feed should pause so the flywheel can recover speed. Must be called once per
+   * SHOOT/RETRACT tick after {@link #prepareShooter()}.
+   */
+  private boolean updateFlywheelRecoveryHold() {
+    double targetRotps = Drum.mInstance.getVelocitySetpointRotPerSec();
+    double dropBelowTarget = targetRotps - Drum.mInstance.getVelocityRotPerSec();
+
+    if (flywheelRecovering) {
+      boolean recovered = dropBelowTarget < ShootingConstants.FLYWHEEL_RECOVERY_RESUME_DROP_ROTPS;
+      if (recovered
+          || flywheelRecoveryTimer.hasElapsed(ShootingConstants.FLYWHEEL_RECOVERY_MAX_HOLD_SEC)) {
+        flywheelRecovering = false;
+        resetJamDetection();
+      }
+      return flywheelRecovering;
+    }
+
+    // Energy-save feeds with open torque current rather than velocity control; leave its feed
+    // alone.
+    boolean startHold =
+        !isEnergySave
+            && flywheelDropDebouncer.calculate(
+                dropBelowTarget > ShootingConstants.FLYWHEEL_RECOVERY_DROP_ROTPS);
+    if (startHold) {
+      flywheelRecovering = true;
+      flywheelRecoveryTimer.restart();
+      resetJamDetection();
+    }
+    return flywheelRecovering;
+  }
+
+  /** Unpower feed motors during a brief flywheel speed recovery hold. */
+  private void holdFeedOutputs() {
+    IntakeRoller.mInstance.setV(0);
+    Indexer.mInstance.setV(0);
+    Feeder.mInstance.setV(0);
+  }
+
+  /**
+   * SHOOT/RETRACT -> UNJAM when the feed path stalls. Returns true when the transition fired;
    * remembers the interrupted state so the volley resumes exactly where it left off.
    */
   private boolean checkJamAndStartUnjam(States resumeState) {
-    if (!isIndexerJammed()) {
+    if (!isFeedJammed()) {
       return false;
     }
     stateAfterUnjam = resumeState;
+    flywheelRecovering = false;
     state = States.UNJAM;
     unjamTimer.restart();
     return true;
@@ -297,6 +371,7 @@ public class Shooting extends Command {
 
     if (unjamTimer.hasElapsed(ShootingConstants.UNJAM_DURATION_SEC.getAsDouble())) {
       resetJamDetection();
+      flywheelRecovering = false;
       state = stateAfterUnjam;
     }
   }
@@ -304,6 +379,7 @@ public class Shooting extends Command {
   /** Stop feeding and return to AIM after the driver moves or the chassis drifts during SHOOT. */
   private void returnToAim() {
     state = States.AIM;
+    flywheelRecovering = false;
     retractTimerStarted = false;
     retractTimer.stop();
     retractTimer.reset();
@@ -323,6 +399,7 @@ public class Shooting extends Command {
   }
 
   private void aim() {
+    flywheelRecovering = false;
     prepareShooter();
     aimDrive();
     // Keep the feed path stopped until everything is on target.
@@ -353,58 +430,52 @@ public class Shooting extends Command {
         IntakeRoller.mInstance.setVelocityRotPerSec(
             ShootingConstants.IntakeRollerRotpsTunable.getAsDouble());
       }
-      // Indexer.mInstance。;
       Indexer.mInstance.setCurrent(50);
-      ;
       Feeder.mInstance.setCurrent(50);
-      ;
     }
   }
 
-  private boolean canRange() {
-    return !FeedPath.mInstance.HopperFilled();
+  private void runShootOrRetract(boolean retractIntake, States resumeState) {
+    if (shouldReturnToAim()) {
+      returnToAim();
+      return;
+    }
+
+    // Keep flywheel, hood and heading targets active before deciding feed state.
+    prepareShooter();
+    aimDrive();
+
+    if (updateFlywheelRecoveryHold()) {
+      holdFeedOutputs();
+    } else {
+      if (checkJamAndStartUnjam(resumeState)) {
+        return;
+      }
+      runFeed();
+    }
+
+    if (retractIntake) {
+      IntakeDeploy.mInstance.setPositionCentimeter(
+          ShootingConstants.INTAKE_RETRACT_POSITION_CM.getAsDouble(), 80, 1000, 0);
+    } else {
+      // Once a long-range CANrange reading is seen, start the timer and retract after it expires.
+      if (!retractTimerStarted) {
+        retractTimer.restart();
+        retractTimerStarted = true;
+      }
+      if (retractTimerStarted
+          && retractTimer.hasElapsed(ShootingConstants.RETRACT_DELAY_SEC.getAsDouble())) {
+        state = States.RETRACT;
+      }
+    }
   }
 
   private void shoot() {
-    if (shouldReturnToAim()) {
-      returnToAim();
-      return;
-    }
-    if (checkJamAndStartUnjam(States.SHOOT)) {
-      return;
-    }
-
-    // Lock the wheels once feeding begins so the robot cannot be pushed off its aimed heading.
-    prepareShooter();
-    aimDrive();
-    runFeed();
-
-    // Once a long-range CANrange reading is seen, start the timer and retract after it expires.
-    if (!retractTimerStarted) {
-      retractTimer.restart();
-      retractTimerStarted = true;
-    }
-    if (retractTimerStarted
-        && retractTimer.hasElapsed(ShootingConstants.RETRACT_DELAY_SEC.getAsDouble())) {
-      state = States.RETRACT;
-    }
+    runShootOrRetract(false, States.SHOOT);
   }
 
   private void retract() {
-    if (shouldReturnToAim()) {
-      returnToAim();
-      return;
-    }
-    if (checkJamAndStartUnjam(States.RETRACT)) {
-      return;
-    }
-
-    // Keep shooting and X-locking the drivetrain while pulling the intake back.
-    prepareShooter();
-    aimDrive();
-    runFeed();
-    IntakeDeploy.mInstance.setPositionCentimeter(
-        ShootingConstants.INTAKE_RETRACT_POSITION_CM.getAsDouble(), 80, 1000, 0);
+    runShootOrRetract(true, States.RETRACT);
   }
 
   @Override
@@ -415,6 +486,7 @@ public class Shooting extends Command {
       case RETRACT -> retract();
       case UNJAM -> unjam();
     }
+    Logger.recordOutput("Shooting/flywheelRecovering", flywheelRecovering);
   }
 
   @Override

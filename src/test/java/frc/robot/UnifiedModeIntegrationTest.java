@@ -580,6 +580,54 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
+  void matchShootingHighStatorCurrentTriggersUnjamBackOff() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    Drive.mInstance.setPose(new Pose2d(hubX - 2.5, hubY, Rotation2d.kZero));
+    settle(5);
+
+    try {
+      pressRightTrigger();
+      // Wait until Shooting leaves AIM and drives the feeder at velocity.
+      boolean feeding = false;
+      for (int i = 0; i < 300; i++) {
+        settle(1);
+        if (Feeder.mInstance.getVelocitySetpointRotPerSec() > 40.0) {
+          feeding = true;
+          break;
+        }
+      }
+      assertTrue(feeding, "Match Shooting must reach velocity feeding before jam test");
+
+      // Force both leader/follower stator currents above new 70 A threshold (80 A > 70 A).
+      Indexer.mInstance.setStatorCurrentAmpsOverrideForTest(80.0);
+      Feeder.mInstance.setStatorCurrentAmpsOverrideForTest(80.0);
+      settle(22); // 0.44 s > 0.3 s current jam debounce
+
+      assertEquals(
+          -ShootingConstants.UNJAM_Feeder_Current.getAsDouble(),
+          Feeder.mInstance.getVoltageSetpoint(),
+          0.05,
+          "current jam must enter UNJAM and run feeder reverse voltage");
+      assertTrue(
+          Indexer.mInstance.getVelocitySetpointRotPerSec()
+              < -ShootingConstants.UNJAM_INDEXER_Current.getAsDouble() + 1.0,
+          "UNJAM must command negative indexer velocity");
+    } finally {
+      Indexer.mInstance.setStatorCurrentAmpsOverrideForTest(null);
+      Feeder.mInstance.setStatorCurrentAmpsOverrideForTest(null);
+      releaseRightTrigger();
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
+  }
+
+  @Test
   void ledBackAndStartButtonsOnlyWorkInDemoMode() {
     String initialPattern = NT.getEntry(LED.PATTERN_SETTING_KEY + "/selected").getString("");
     String initialEffect = NT.getEntry(LED.EFFECT_SETTING_KEY + "/selected").getString("");
@@ -654,21 +702,40 @@ class UnifiedModeIntegrationTest {
     assertEquals(4.0, converted.getY(), 1e-9);
     assertEquals(160.0, converted.getRotation().getDegrees(), 1e-6);
 
-    Pose2d cur = new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0));
+    Drive.mInstance.setPose(new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0)));
+    settle(1);
     Pose2d target = new Pose2d(5.0, 3.0, Rotation2d.fromDegrees(100.0));
-    Pose2d firstStep = Vision.limitCorrectionStep(cur, target, 0.12, 0.14);
-    assertEquals(2.12, firstStep.getX(), 1e-6, "single cycle must not jump meters");
-    assertEquals(0.14, firstStep.getRotation().getRadians() - cur.getRotation().getRadians(), 1e-6);
+    double startX = Drive.mInstance.getPose().getX();
+    double startDeg = Drive.mInstance.getPose().getRotation().getDegrees();
 
-    Pose2d p = cur;
-    for (int i = 0; i < 60; i++) {
-      p = Vision.limitCorrectionStep(p, target, 0.12, 0.14);
+    // One periodic step toward a far target must be strictly bounded, never a teleport.
+    Drive.mInstance.setVisionCorrectionTarget(target, true);
+    settle(1);
+    assertEquals(
+        0.04,
+        Math.hypot(
+            Drive.mInstance.getPose().getX() - startX, Drive.mInstance.getPose().getY() - 3.0),
+        1e-4,
+        "single loop vision correction must not move more than max step");
+    assertTrue(Drive.mInstance.getPose().getX() > startX, "correction must move toward target");
+    assertTrue(
+        Math.abs(Drive.mInstance.getPose().getRotation().getDegrees() - startDeg) <= 1.2 + 1e-4,
+        "single loop heading correction must be rate limited");
+
+    // Keep refreshing with the latest vision target (like new Limelight frames arriving).
+    for (int i = 0; i < 200; i++) {
+      Drive.mInstance.setVisionCorrectionTarget(target, true);
+      settle(1);
     }
-    assertEquals(target.getX(), p.getX(), 1e-6, "rate-limited correction must still converge");
+    assertEquals(target.getX(), Drive.mInstance.getPose().getX(), 1e-3, "correction must converge");
+    assertEquals(target.getY(), Drive.mInstance.getPose().getY(), 1e-3);
     assertEquals(
         0.0,
-        MathUtil.angleModulus(p.getRotation().getRadians() - target.getRotation().getRadians()),
-        1e-6);
+        MathUtil.angleModulus(
+            Drive.mInstance.getPose().getRotation().getRadians()
+                - target.getRotation().getRadians()),
+        Math.toRadians(1.0));
+    assertFalse(Drive.mInstance.isVisionConverging(), "converged pose is no longer converging");
   }
 
   @Test
