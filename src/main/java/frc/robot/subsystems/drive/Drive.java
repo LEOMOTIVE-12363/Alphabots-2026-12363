@@ -112,6 +112,8 @@ public class Drive extends SubsystemBase {
       };
   private SwerveDrivePoseEstimator poseEstimator =
       new SwerveDrivePoseEstimator(kinematics, rawGyroRotation, lastModulePositions, Pose2d.kZero);
+  private boolean startupHeadingInitialized = false;
+  private boolean poseExplicitlySet = false;
 
   // Field2d sendable so dashboards (Elastic) can show the robot pose on a field widget;
   // AdvantageKit's Odometry/Robot output is a struct that Elastic's field widget can't read.
@@ -135,18 +137,9 @@ public class Drive extends SubsystemBase {
     // pose/heading use the intake-forward frame, whose +X points opposite to X_T. Blue starts
     // assuming
     // intake faces field +X (0 deg) and Red assuming intake faces field -X (180 deg).
-    boolean isRedStartup =
-        DriverStation.getAlliance().isPresent()
-            && DriverStation.getAlliance().get() == Alliance.Red;
-    double initialInternalYawRad = isRedStartup ? 0.0 : Math.PI;
-    gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
-    rawGyroRotation = new Rotation2d(initialInternalYawRad);
-    poseEstimator =
-        new SwerveDrivePoseEstimator(
-            kinematics,
-            rawGyroRotation,
-            lastModulePositions,
-            new Pose2d(0.0, 0.0, rawGyroRotation));
+    if (Constants.currentMode == Mode.REAL && DriverStation.getAlliance().isPresent()) {
+      applyStartupHeading(DriverStation.getAlliance().get() == Alliance.Red);
+    }
 
     var statusSignalList = new ArrayList<BaseStatusSignal>();
     Collections.addAll(statusSignalList, gyroIO.getStatusSignals());
@@ -229,6 +222,13 @@ public class Drive extends SubsystemBase {
     if (DriverStation.isDisabled()) {
       Logger.recordOutput("SwerveStates/Setpoints", new SwerveModuleState[] {});
       Logger.recordOutput("SwerveStates/SetpointsOptimized", new SwerveModuleState[] {});
+    }
+
+    if (!startupHeadingInitialized
+        && !poseExplicitlySet
+        && Constants.currentMode == Mode.REAL
+        && DriverStation.getAlliance().isPresent()) {
+      applyStartupHeading(DriverStation.getAlliance().get() == Alliance.Red);
     }
 
     // Update odometry
@@ -481,6 +481,7 @@ public class Drive extends SubsystemBase {
    * offset and let the next raw gyro sample revert the reset.
    */
   public void setPose(Pose2d pose) {
+    poseExplicitlySet = true;
     Rotation2d internalHeading =
         Rotation2d.fromRadians(MathUtil.angleModulus(pose.getRotation().getRadians() - Math.PI));
     Pose2d internalPose = new Pose2d(pose.getTranslation(), internalHeading);
@@ -488,6 +489,19 @@ public class Drive extends SubsystemBase {
     if (Constants.currentMode == Mode.SIM) {
       MapleSimArena.getInstance().setRobotPose(internalPose);
     }
+  }
+
+  private void applyStartupHeading(boolean isRed) {
+    double initialInternalYawRad = isRed ? 0.0 : Math.PI;
+    gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
+    rawGyroRotation = new Rotation2d(initialInternalYawRad);
+    poseEstimator =
+        new SwerveDrivePoseEstimator(
+            kinematics,
+            rawGyroRotation,
+            lastModulePositions,
+            new Pose2d(0.0, 0.0, rawGyroRotation));
+    startupHeadingInitialized = true;
   }
 
   private static ChassisSpeeds flipFrameSpeeds(ChassisSpeeds speeds) {
