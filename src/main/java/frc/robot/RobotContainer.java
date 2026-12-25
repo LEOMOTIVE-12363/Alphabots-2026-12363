@@ -225,11 +225,7 @@ public class RobotContainer {
 
   private void applyMode(boolean demo) {
     DashboardControls.setDemoMode(demo);
-    if (demo) {
-      vision.disable();
-    } else {
-      vision.enable();
-    }
+    vision.enable();
 
     if (demo) {
       hood.setDefaultCommand(

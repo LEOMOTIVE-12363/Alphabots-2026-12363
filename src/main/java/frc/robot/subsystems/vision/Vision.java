@@ -7,16 +7,16 @@ import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
 import edu.wpi.first.wpilibj.RobotController;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import frc.robot.Constants;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.util.LimelightHelpers;
 import frc.robot.util.LimelightHelpers.PoseEstimate;
 import org.littletonrobotics.junction.Logger;
 
 /**
- * Vision localization from a single Limelight running MegaTag2 AprilTag pose estimation. Publishes
- * the robot orientation each loop (required by MegaTag2) and feeds accepted pose estimates into the
- * drive odometry. Heading stays locked to the gyro, so rotation is given an enormous std dev.
+ * Vision localization from a single Limelight using pure-vision WPILib blue pose (botpose_wpiblue)
+ * so position and heading come from AprilTag geometry rather than echoing the gyro input. Fuses
+ * accepted pose in both Demo and Match modes and seeds odometry from the first valid measurement
+ * after startup.
  */
 public class Vision extends SubsystemBase {
 
@@ -27,8 +27,8 @@ public class Vision extends SubsystemBase {
   private static final double MAX_LINEAR_SPEED_MPS = 2.0;
   private static final double MAX_ANGULAR_SPEED_RAD_PER_SEC = 3.0;
 
-  // Heading is always locked to the gyro, so give rotation a huge std dev.
-  private static final double THETA_STD_DEV_RAD = 99999999.0;
+  private static final double THETA_STD_DEV_MULTI_TAG_RAD = 0.3;
+  private static final double THETA_STD_DEV_SINGLE_TAG_RAD = 0.8;
 
   // TA (target area, 0-100) maps to XY std dev in meters. Larger TA = closer tag = more trust.
   private static final InterpolatingDoubleTreeMap TA_TO_XY_STD_DEV_METERS = taToXYStdDevMeters();
@@ -37,6 +37,7 @@ public class Vision extends SubsystemBase {
   private final Alert disconnectedAlert;
 
   private boolean enabled = true;
+  private boolean seededFromVision = false;
 
   public Vision(String name) {
     super(name);
@@ -44,11 +45,6 @@ public class Vision extends SubsystemBase {
     this.disconnectedAlert =
         new Alert("Disconnected vision camera \"" + name + "\".", AlertType.kWarning);
     LimelightHelpers.SetIMUMode(name, 1);
-
-    // No camera hardware or vision simulation outside the real robot.
-    if (Constants.currentMode != Constants.Mode.REAL) {
-      enabled = false;
-    }
   }
 
   @Override
@@ -77,29 +73,37 @@ public class Vision extends SubsystemBase {
   }
 
   private void updateLocalization() {
-    // Reject vision while moving fast; MegaTag2 estimates degrade under speed.
-    ChassisSpeeds speeds = Drive.mInstance.getChassisSpeeds();
-    if (Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond) > MAX_LINEAR_SPEED_MPS
-        || Math.abs(speeds.omegaRadiansPerSecond) > MAX_ANGULAR_SPEED_RAD_PER_SEC) {
-      return;
-    }
-
-    PoseEstimate estimate = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2(name);
+    PoseEstimate estimate = LimelightHelpers.getBotPoseEstimate_wpiBlue(name);
     if (estimate != null) {
       Logger.recordOutput(name + "/TagCount", estimate.tagCount);
       Logger.recordOutput(name + "/CameraPose", estimate.pose);
     }
+    Logger.recordOutput(name + "/VisionSeeded", seededFromVision);
+
     if (estimate == null
         || (estimate.pose.getX() == 0.0 && estimate.pose.getY() == 0.0)
         || estimate.tagCount < 1) {
       return;
     }
 
+    // Reject vision while moving fast; tag pose estimates degrade under speed.
+    ChassisSpeeds speeds = Drive.mInstance.getChassisSpeeds();
+    if (Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond) > MAX_LINEAR_SPEED_MPS
+        || Math.abs(speeds.omegaRadiansPerSecond) > MAX_ANGULAR_SPEED_RAD_PER_SEC) {
+      return;
+    }
+
+    if (!seededFromVision) {
+      Drive.mInstance.setPose(estimate.pose);
+      seededFromVision = true;
+      Logger.recordOutput(name + "/VisionSeeded", true);
+    }
+
     double xyStdDev = TA_TO_XY_STD_DEV_METERS.get(Math.max(0.0, LimelightHelpers.getTA(name)));
+    double thetaStdDev =
+        estimate.tagCount >= 2 ? THETA_STD_DEV_MULTI_TAG_RAD : THETA_STD_DEV_SINGLE_TAG_RAD;
     Drive.mInstance.addVisionMeasurement(
-        estimate.pose,
-        estimate.timestampSeconds,
-        VecBuilder.fill(xyStdDev, xyStdDev, THETA_STD_DEV_RAD));
+        estimate.pose, estimate.timestampSeconds, VecBuilder.fill(xyStdDev, xyStdDev, thetaStdDev));
 
     Logger.recordOutput(name + "/Estimate/Pose", estimate.pose);
     Logger.recordOutput(name + "/Estimate/TimestampSeconds", estimate.timestampSeconds);
@@ -107,11 +111,10 @@ public class Vision extends SubsystemBase {
     Logger.recordOutput(name + "/Estimate/AverageTagDistance", estimate.avgTagDist);
   }
 
-  /** Connected if the MegaTag2 pose array has been updated within the last 500ms. */
+  /** Connected if the botpose_wpiblue array has been updated within the last 500ms. */
   private boolean isConnected() {
     return (RobotController.getFPGATime()
-            - LimelightHelpers.getLimelightNTTableEntry(name, "botpose_orb_wpiblue")
-                .getLastChange())
+            - LimelightHelpers.getLimelightNTTableEntry(name, "botpose_wpiblue").getLastChange())
         < 500_000;
   }
 

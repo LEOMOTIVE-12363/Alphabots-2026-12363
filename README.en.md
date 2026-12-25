@@ -16,8 +16,8 @@ This repository combines the former demo and competition code lines into a singl
 
 | Mode | Elastic `Robot Mode` value | Behavior |
 |---|---|---|
-| **Demo** | `Demo` | Demo shooting (`Shooting` driven by Elastic `Flywheel Speed Limit (%)` and `Hood Angle (%)`, no auto-aim), Demo `Manual` and `IntakeCommand`; LED strip themes/effects active; Drive / Turn / Flywheel dashboard speed limits active; `Back` / `Start` cycle LED theme / idle effect; vision pose fusion disabled; no autonomous routines (teleop-only) |
-| **Match** | `Match` | Competition shooting (Limelight MegaTag2 vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area), Match `Manual` and `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
+| **Demo** | `Demo` | Demo shooting (`Shooting` driven by Elastic `Flywheel Speed Limit (%)` and `Hood Angle (%)`, no auto-aim), Demo `Manual` and `IntakeCommand`; LED strip themes/effects active; Drive / Turn / Flywheel dashboard speed limits active; `Back` / `Start` cycle LED theme / idle effect; vision pose fusion enabled (same as Match); no autonomous routines (teleop-only) |
+| **Match** | `Match` | Competition shooting (Limelight vision-fused odometry pose, distance-based flywheel/hood tables and heading alignment toward HUB; hold RT to shoot, `Ferry` on RT outside the HUB alliance area), Match `Manual` and `IntakeCommand`; vision enabled; autonomous routines (`Auto Choices`: PathPlanner autos + `Block Auto`) enabled; **LED strip and CANdle onboard LEDs show shot readiness (solid green = ready to shoot, solid red = cannot shoot)**, **all dashboard Drive/Turn/Flywheel/Hood percentage limits ignored (forced to 1.0 scale)** |
 
 Switching rules and safety:
 

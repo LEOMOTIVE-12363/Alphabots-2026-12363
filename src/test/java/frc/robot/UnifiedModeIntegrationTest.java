@@ -300,10 +300,15 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void bootsInDemoWithPort1DriveAndVisionDisabledInDemoOnly() {
+  void bootsInDemoWithPort1DriveAndVisionEnabled() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    selectModeDisabled(DashboardControls.MODE_DEMO);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    settle(2);
     assertTrue(DashboardControls.isDemoMode());
     assertEquals(DashboardControls.MODE_DEMO, SmartDashboard.getString("Active Robot Mode", ""));
-    assertFalse(Vision.mInstance.getEnabled(), "vision disabled in Demo");
+    assertTrue(Vision.mInstance.getEnabled(), "vision enabled in Demo as well as Match");
 
     // Port 1 left stick forward moves chassis forward in Demo.
     Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
@@ -614,6 +619,36 @@ class UnifiedModeIntegrationTest {
         "D-pad Left should start intake deploy homing");
     DriverStationSim.setJoystickPOV(PORT, 0, -1);
     SCHEDULER.cancelAll();
+  }
+
+  @Test
+  void firstValidVisionEstimateSeedsPositionAndHeadingAfterRestart() {
+    String camName = "limelight_seed_test";
+    Vision testVision = new Vision(camName);
+    testVision.enable();
+
+    Drive.mInstance.setPose(new Pose2d(0.2, 0.3, Rotation2d.kZero));
+    settle(2);
+
+    double[] botpose = new double[11 + 7 * 2];
+    botpose[0] = 5.5; // x meters
+    botpose[1] = 3.2; // y meters
+    botpose[5] = 30.0; // yaw deg
+    botpose[6] = 10.0; // latency ms
+    botpose[7] = 2.0; // tagCount
+    botpose[9] = 2.0; // avgTagDist
+    NT.getEntry("/" + camName + "/botpose_wpiblue").setDoubleArray(botpose);
+    NT.getEntry("/" + camName + "/ta").setDouble(0.2);
+    SmartDashboard.updateValues();
+    NT.flush();
+
+    testVision.periodic();
+
+    Pose2d pose = Drive.mInstance.getPose();
+    assertEquals(5.5, pose.getX(), 0.05, "first valid vision must snap X to camera pose");
+    assertEquals(3.2, pose.getY(), 0.05, "first valid vision must snap Y to camera pose");
+    assertEquals(
+        30.0, pose.getRotation().getDegrees(), 1.0, "first valid vision must snap heading");
   }
 
   @Test
