@@ -33,14 +33,38 @@ public class Ferry extends Command {
     RETRACT
   }
 
-  private enum ferryTargetStates {
-    INACTIVE,
-    LEFT_NEUTRAL,
-    RIGHT_NEUTRAL,
-    LEFT_ALLIANCE,
-    RIGHT_ALLIANCE,
-    LEFT_FAR_ALLIANCE,
-    RIGHT_FAR_ALLIANCE
+  /** Shared ferry target for a pose; active=false inside the alliance shooting zone. */
+  public record FerryTarget(boolean active, Translation2d target) {}
+
+  /** Single source of truth for Ferry target selection, shared with LED zone indication. */
+  public static FerryTarget computeFerryTarget(boolean isRedAlliance, Pose2d pose) {
+    Translation2d robotXY = pose.getTranslation();
+    if (FieldLayout.isPoseWithinAllianceZone(isRedAlliance, pose)) {
+      return new FerryTarget(false, Translation2d.kZero);
+    }
+    Translation2d blueTarget;
+    if (FieldLayout.isPoseOnLeftSide(isRedAlliance, robotXY.getMeasureY())) {
+      if (FieldLayout.distanceFromAllianceWall(robotXY.getMeasureX(), isRedAlliance)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
+        blueTarget = FerryConstants.kBlueLeftFerry;
+      } else if (FieldLayout.distanceFromAllianceWall(robotXY.getMeasureX(), isRedAlliance)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
+        blueTarget = FerryConstants.kBlueLeftFarAllianceFerry;
+      } else {
+        blueTarget = FerryConstants.kBlueLeftNeutralFerry;
+      }
+    } else {
+      if (FieldLayout.distanceFromAllianceWall(robotXY.getMeasureX(), isRedAlliance)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
+        blueTarget = FerryConstants.kBlueRightFerry;
+      } else if (FieldLayout.distanceFromAllianceWall(robotXY.getMeasureX(), isRedAlliance)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
+        blueTarget = FerryConstants.kBlueRightFarAllianceFerry;
+      } else {
+        blueTarget = FerryConstants.kBlueRightNeutralFerry;
+      }
+    }
+    return new FerryTarget(true, FieldLayout.handleAllianceFlip(blueTarget, isRedAlliance));
   }
 
   private final ProfiledPIDController angleController =
@@ -48,7 +72,7 @@ public class Ferry extends Command {
 
   private boolean is_red_alliance = false;
   private ferryStates f_state = ferryStates.AIM;
-  private ferryTargetStates t_state = ferryTargetStates.INACTIVE;
+  private boolean ferryTargetActive = false;
   private Translation2d targetTranslation = new Translation2d();
 
   private final Timer retractTimer = new Timer();
@@ -68,45 +92,9 @@ public class Ferry extends Command {
 
   private void calculateTarget() {
     robotpose = Drive.mInstance.getPose();
-    Translation2d robotXY = robotpose.getTranslation();
-
-    if (FieldLayout.isPoseWithinAllianceZone(is_red_alliance, robotpose)) {
-      t_state = ferryTargetStates.INACTIVE;
-    } else if (FieldLayout.isPoseOnLeftSide(is_red_alliance, robotpose.getMeasureY())) {
-      if (FieldLayout.distanceFromAllianceWall(robotpose.getMeasureX(), is_red_alliance)
-          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
-        t_state = ferryTargetStates.LEFT_ALLIANCE;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(FerryConstants.kBlueLeftFerry, is_red_alliance);
-      } else if (FieldLayout.distanceFromAllianceWall(robotpose.getMeasureX(), is_red_alliance)
-          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
-        t_state = ferryTargetStates.LEFT_FAR_ALLIANCE;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(
-                FerryConstants.kBlueLeftFarAllianceFerry, is_red_alliance);
-      } else {
-        t_state = ferryTargetStates.LEFT_NEUTRAL;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(FerryConstants.kBlueLeftNeutralFerry, is_red_alliance);
-      }
-    } else {
-      if (FieldLayout.distanceFromAllianceWall(robotpose.getMeasureX(), is_red_alliance)
-          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
-        t_state = ferryTargetStates.RIGHT_ALLIANCE;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(FerryConstants.kBlueRightFerry, is_red_alliance);
-      } else if (FieldLayout.distanceFromAllianceWall(robotpose.getMeasureX(), is_red_alliance)
-          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
-        t_state = ferryTargetStates.RIGHT_FAR_ALLIANCE;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(
-                FerryConstants.kBlueRightFarAllianceFerry, is_red_alliance);
-      } else {
-        t_state = ferryTargetStates.RIGHT_NEUTRAL;
-        targetTranslation =
-            FieldLayout.handleAllianceFlip(FerryConstants.kBlueRightNeutralFerry, is_red_alliance);
-      }
-    }
+    FerryTarget ft = computeFerryTarget(is_red_alliance, robotpose);
+    ferryTargetActive = ft.active();
+    targetTranslation = ft.target();
   }
 
   private double getTargetDistance() {
@@ -133,7 +121,7 @@ public class Ferry extends Command {
   }
 
   private boolean isReadyToShoot() {
-    if (t_state == ferryTargetStates.INACTIVE) return false;
+    if (!ferryTargetActive) return false;
 
     double distance = getTargetDistance();
     double targetDrumRotps = FerryConstants.ferryDistanceToShooterRotps.get(distance);
@@ -159,7 +147,7 @@ public class Ferry extends Command {
   }
 
   private void aim() {
-    if (t_state == ferryTargetStates.INACTIVE) {
+    if (!ferryTargetActive) {
       Drive.mInstance.stop();
       return;
     }
@@ -175,7 +163,7 @@ public class Ferry extends Command {
   }
 
   private void shoot() {
-    if (t_state == ferryTargetStates.INACTIVE) {
+    if (!ferryTargetActive) {
       f_state = ferryStates.AIM;
       return;
     }

@@ -67,7 +67,8 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  *
  * <p>Demo-only effects (LED theme/legacy patterns, dashboard Drive/Turn/Flywheel speed limits,
  * Elastic Hood Angle %) apply ONLY in Demo mode. In Match mode the LED strip and CANdle onboard
- * LEDs instead show solid green/red HUB-shot readiness ({@link frc.robot.util.MatchShotReadiness}).
+ * LEDs instead show solid green when the current pose allows a calibrated HUB scoring shot or a
+ * ferry pass back to the alliance side ({@link frc.robot.util.MatchShotReadiness}), red otherwise.
  * Vision AprilTag localization and autonomous routines run ONLY in Match mode. Mode switches from
  * Elastic are honored only while the robot is Disabled.
  */
@@ -410,15 +411,15 @@ public class RobotContainer {
                 .ignoringDisable(true));
   }
 
-  /** True when the robot is on its alliance side of the HUB. */
+  /** True when the robot is in the alliance shooting zone (where Ferry is inactive). */
   private boolean isInAllianceArea() {
     boolean isRed =
         DriverStation.getAlliance().isPresent()
             && DriverStation.getAlliance().get() == Alliance.Red;
-    return FieldLayout.isPoseInAllianceArea(isRed, drive.getPose());
+    return FieldLayout.isPoseWithinAllianceZone(isRed, drive.getPose());
   }
 
-  /** Match RT: Alliance side of the HUB -> auto-aim Shooting; neutral side -> Ferry. */
+  /** Match RT: alliance shooting zone -> HUB Shooting; outside it (Ferry active) -> Ferry pass. */
   private Command shootOrFerryCommand() {
     return Commands.defer(
         () ->

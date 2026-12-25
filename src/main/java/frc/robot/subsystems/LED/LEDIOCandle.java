@@ -2,6 +2,7 @@ package frc.robot.subsystems.LED;
 
 import com.ctre.phoenix6.CANBus;
 import com.ctre.phoenix6.StatusCode;
+import com.ctre.phoenix6.StatusSignal;
 import com.ctre.phoenix6.configs.CANdleConfiguration;
 import com.ctre.phoenix6.controls.SolidColor;
 import com.ctre.phoenix6.hardware.CANdle;
@@ -11,6 +12,7 @@ import com.ctre.phoenix6.signals.StripTypeValue;
 import com.ctre.phoenix6.signals.VBatOutputModeValue;
 import edu.wpi.first.wpilibj.AddressableLEDBuffer;
 import edu.wpi.first.wpilibj.Timer;
+import frc.robot.Constants;
 import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -18,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleSupplier;
+import org.littletonrobotics.junction.Logger;
 
 /**
  * CTRE CANdle driving the WS2811 strip from its VBat (12 V) output. Selected by {@link
@@ -225,6 +228,21 @@ public class LEDIOCandle implements LEDIO, AutoCloseable {
   // Loop-thread-only bookkeeping (decisions and planning): the injected clock drives these, so
   // tests advance them deterministically.
   private double lastSendSec = Double.NEGATIVE_INFINITY;
+  // Match-mode whole-strip solid output state; keepalive re-sends heal dropped CAN frames or
+  // resets.
+  private static final double SOLID_KEEPALIVE_INTERVAL_SEC = 0.2;
+  private boolean solidModeActive = false;
+  private int lastSolidPacked = -1;
+  private double lastSolidSendSec = Double.NEGATIVE_INFINITY;
+  private double lastHealthLogSec = Double.NEGATIVE_INFINITY;
+  private StatusSignal<?> healthVolts;
+  private StatusSignal<?> healthFiveVolts;
+  private StatusSignal<?> healthCurrent;
+  private StatusSignal<Boolean> healthUvFault;
+  private StatusSignal<Boolean> healthStickyUvFault;
+  private StatusSignal<Boolean> health5vLowFault;
+  private StatusSignal<Boolean> healthShortFault;
+  private StatusSignal<Boolean> healthHwFault;
   private double lastInitAttemptSec;
   private double lastResetInitSec;
   private double lastForcedRefreshSec;
@@ -451,6 +469,13 @@ public class LEDIOCandle implements LEDIO, AutoCloseable {
 
   @Override
   public void writeBuffer(AddressableLEDBuffer buffer) {
+    if (solidModeActive) {
+      solidModeActive = false;
+      lastSolidPacked = -1;
+      synchronized (stateLock) {
+        Arrays.fill(confirmedPacked, -1);
+      }
+    }
     int external = Math.min(buffer.getLength(), Math.min(lengthPixels, MAX_EXTERNAL_PIXELS));
     double now = clockSec.getAsDouble();
     int logicalPixels = ONBOARD_LED_COUNT + external;
@@ -494,6 +519,121 @@ public class LEDIOCandle implements LEDIO, AutoCloseable {
     } finally {
       hardwareAccess.unlock();
     }
+  }
+
+  /**
+   * Match solid color: paints onboard indices 0-7 and the entire CANdle external range (indices
+   * 8-399) so physical pixels beyond the configured logical length are driven to the same color
+   * too. Two one-shot SolidColor frames per send; re-sent at least every 0.2 s (and immediately on
+   * color change, rate-limited to minUpdateIntervalSec) so dropped frames or brief device resets
+   * self-heal.
+   */
+  @Override
+  public boolean writeSolidColor(int red, int green, int blue) {
+    int r = Math.max(0, Math.min(255, red));
+    int g = Math.max(0, Math.min(255, green));
+    int b = Math.max(0, Math.min(255, blue));
+    int packed = (r << 16) | (g << 8) | b;
+    double now = clockSec.getAsDouble();
+
+    if (!solidModeActive) {
+      solidModeActive = true;
+      lastSolidPacked = -1;
+      synchronized (stateLock) {
+        Arrays.fill(confirmedPacked, -1);
+      }
+    }
+
+    synchronized (stateLock) {
+      maintenance(now);
+    }
+
+    boolean colorChanged = packed != lastSolidPacked;
+    boolean keepaliveDue =
+        !Double.isFinite(lastSolidSendSec)
+            || now < lastSolidSendSec
+            || now - lastSolidSendSec >= SOLID_KEEPALIVE_INTERVAL_SEC;
+    if (!colorChanged && !keepaliveDue) {
+      return true;
+    }
+    if (colorChanged && lastSolidPacked != -1 && now - lastSolidSendSec < minUpdateIntervalSec) {
+      return true;
+    }
+
+    if (!hardwareAccess.tryLock()) {
+      return true; // config task owns device; retry next loop without losing target
+    }
+    try {
+      StatusCode onboardStatus = transport.paint(0, ONBOARD_LED_COUNT - 1, r, g, b);
+      int extEnd = ONBOARD_LED_COUNT + MAX_EXTERNAL_PIXELS - 1;
+      StatusCode extStatus = transport.paint(ONBOARD_LED_COUNT, extEnd, r, g, b);
+      boolean ok =
+          onboardStatus != null && onboardStatus.isOK() && extStatus != null && extStatus.isOK();
+      if (ok) {
+        lastSolidPacked = packed;
+        lastSolidSendSec = now;
+        synchronized (stateLock) {
+          int confirmedCount =
+              Math.min(
+                  confirmedPacked.length,
+                  ONBOARD_LED_COUNT + Math.min(lengthPixels, MAX_EXTERNAL_PIXELS));
+          Arrays.fill(confirmedPacked, 0, confirmedCount, packed);
+        }
+        reportStatus(StatusCode.OK, now);
+      } else {
+        // Do not confirm failed sends: next loop retries immediately.
+        synchronized (stateLock) {
+          Arrays.fill(confirmedPacked, -1);
+        }
+        StatusCode firstFailure =
+            onboardStatus != null && !onboardStatus.isOK() ? onboardStatus : extStatus;
+        reportStatus(firstFailure != null ? firstFailure : StatusCode.EcuIsNotPresent, now);
+      }
+    } finally {
+      hardwareAccess.unlock();
+    }
+    return true;
+  }
+
+  /**
+   * Logs cached CANdle voltage, current, and fault flags at 10 Hz so LED color faults can be
+   * traced.
+   */
+  @Override
+  public void recordHealthToLog() {
+    if (!(transport instanceof DeviceTransport)
+        || Logger.hasReplaySource()
+        || Constants.currentMode != Constants.Mode.REAL) {
+      return;
+    }
+    double now = clockSec.getAsDouble();
+    if (now - lastHealthLogSec < 0.1 && now >= lastHealthLogSec) {
+      return;
+    }
+    lastHealthLogSec = now;
+    DeviceTransport dt = (DeviceTransport) transport;
+    if (healthVolts == null) {
+      healthVolts = dt.candle.getSupplyVoltage();
+      healthFiveVolts = dt.candle.getFiveVRailVoltage();
+      healthCurrent = dt.candle.getOutputCurrent();
+      healthUvFault = dt.candle.getFault_Undervoltage();
+      healthStickyUvFault = dt.candle.getStickyFault_Undervoltage();
+      health5vLowFault = dt.candle.getFault_5VTooLow();
+      healthShortFault = dt.candle.getFault_ShortCircuit();
+      healthHwFault = dt.candle.getFault_Hardware();
+    }
+    Logger.recordOutput("LED/CandleSupplyVoltage", healthVolts.getValueAsDouble());
+    Logger.recordOutput("LED/Candle5VRailVoltage", healthFiveVolts.getValueAsDouble());
+    Logger.recordOutput("LED/CandleOutputCurrentAmps", healthCurrent.getValueAsDouble());
+    Logger.recordOutput(
+        "LED/CandleUndervoltageFault", Boolean.TRUE.equals(healthUvFault.getValue()));
+    Logger.recordOutput(
+        "LED/CandleStickyUndervoltage", Boolean.TRUE.equals(healthStickyUvFault.getValue()));
+    Logger.recordOutput(
+        "LED/Candle5VTooLowFault", Boolean.TRUE.equals(health5vLowFault.getValue()));
+    Logger.recordOutput(
+        "LED/CandleShortCircuitFault", Boolean.TRUE.equals(healthShortFault.getValue()));
+    Logger.recordOutput("LED/CandleHardwareFault", Boolean.TRUE.equals(healthHwFault.getValue()));
   }
 
   /**

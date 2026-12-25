@@ -376,57 +376,124 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void ledMatchGreenRequiresFlywheelAtSpeedAndValidFieldPosition() {
+  void ledMatchGreenShowsScoringAndFerryZonesWithDebounce() {
     selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
     DriverStationSim.setEnabled(true);
     DriverStationSim.notifyNewData();
 
-    double distance = 3.05;
     double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
     double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
-    double targetDrum = MatchShotReadiness.drumTargetRotps(distance);
-    double targetHood = MatchShotReadiness.hoodTargetRot(distance);
+    Pose2d shotPose = new Pose2d(hubX - 3.05, hubY, Rotation2d.kZero);
 
-    // Valid Blue shot position in own ALLIANCE ZONE aimed at the HUB, chassis settled.
-    Drive.mInstance.setPose(new Pose2d(hubX - distance, hubY, Rotation2d.kZero));
-    settle(15);
-    Drum.mInstance.setVelocityRotPerSec(targetDrum);
-    Hood.mInstance.setPositionRot(targetHood);
-    Drum.mInstance.periodic();
-    Hood.mInstance.periodic();
-    LED.mInstance.periodic();
+    try {
+      // Flywheel stays OFF: scoring zone alone must turn LED green once debounce passes.
+      Drive.mInstance.setPose(shotPose);
+      settle(20); // 0.4 s > 0.25 s debounce
 
-    assertTrue(
-        allPixelsAre(0, 255, 0),
-        "in-position shot with flywheel at speed should be green (reason="
-            + SmartDashboard.getString("LED Shot Blocked Reason", "")
-            + ")");
-    assertTrue(allOnboardPixelsAre(0, 255, 0), "CANdle onboard LEDs must be green when ready");
-    assertEquals("Green", SmartDashboard.getString("LED Effective State", ""));
-    assertTrue(SmartDashboard.getBoolean("LED Shot Ready", false));
+      assertTrue(allPixelsAre(0, 255, 0), "in scoring zone must be green even with drum off");
+      assertTrue(allOnboardPixelsAre(0, 255, 0));
+      assertEquals("Green", SmartDashboard.getString("LED Effective State", ""));
+      assertEquals("", SmartDashboard.getString("LED Shot Blocked Reason", ""));
+      assertTrue(SmartDashboard.getBoolean("LED Shot Ready", false));
 
-    // Flywheel drops below target -> red.
-    Drum.mInstance.setVelocityRotPerSec(targetDrum * 0.5);
-    Drum.mInstance.periodic();
-    LED.mInstance.periodic();
-    assertTrue(allPixelsAre(255, 0, 0), "flywheel below target speed must turn strip red");
+      // Brief 0.06 s excursion outside zone must NOT flip LED back to red (debounce stops chatter).
+      Drive.mInstance.setPose(new Pose2d(14.5, 4.0, Rotation2d.kZero));
+      settle(3);
+      Drive.mInstance.setPose(shotPose);
+      settle(3);
+      assertTrue(allPixelsAre(0, 255, 0), "brief boundary excursion must be debounced");
+
+      // Stay out of all valid zones (far from HUB and ferry target out of range) -> steady red.
+      Drive.mInstance.setPose(new Pose2d(14.5, 4.0, Rotation2d.kZero));
+      settle(20);
+      assertTrue(allPixelsAre(255, 0, 0), "outside all shot/ferry ranges must be red");
+      assertEquals("Red", SmartDashboard.getString("LED Effective State", ""));
+      assertEquals(
+          MatchShotReadiness.REASON_FERRY_OUT_OF_RANGE,
+          SmartDashboard.getString("LED Shot Blocked Reason", ""));
+
+      // Ferry pass zone in neutral zone (within range of alliance landing target) -> green.
+      Pose2d ferryPose = null;
+      for (double x = 5.5; x <= 9.0; x += 0.1) {
+        Pose2d cand = new Pose2d(x, 5.5, Rotation2d.kZero);
+        if (MatchShotReadiness.evaluate(true, false, cand, 0.0, 0.0, 0.0).ferryAllowed()) {
+          ferryPose = cand;
+          break;
+        }
+      }
+      assertNotNull(ferryPose, "expected a ferry-capable pose in neutral zone");
+      Drive.mInstance.setPose(ferryPose);
+      settle(20);
+      assertTrue(allPixelsAre(0, 255, 0), "ferry pass zone must be green too");
+    } finally {
+      Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+      settle(20);
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
+  }
+
+  private static String innerDeferredCommandName() throws Exception {
+    Command outer = SCHEDULER.requiring(Drum.mInstance);
+    assertNotNull(outer, "RT must schedule a command requiring Drum");
     assertEquals(
-        MatchShotReadiness.REASON_FLYWHEEL_NOT_AT_SPEED,
-        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+        "edu.wpi.first.wpilibj2.command.DeferredCommand",
+        outer.getClass().getName(),
+        "Match RT shootOrFerryCommand is wrapped in Commands.defer");
+    java.lang.reflect.Field f = outer.getClass().getDeclaredField("m_command");
+    f.setAccessible(true);
+    Command inner = (Command) f.get(outer);
+    assertNotNull(inner);
+    return inner.getClass().getName();
+  }
 
-    // Flywheel back at target, but robot is on the neutral-zone side of the HUB (behind the net).
-    Drum.mInstance.setVelocityRotPerSec(targetDrum);
-    Drive.mInstance.setPose(new Pose2d(hubX + distance, hubY, Rotation2d.k180deg));
-    Drum.mInstance.periodic();
-    Hood.mInstance.periodic();
-    LED.mInstance.periodic();
-    assertTrue(allPixelsAre(255, 0, 0), "behind the HUB net must be red even at full speed");
-    assertTrue(allOnboardPixelsAre(255, 0, 0), "CANdle onboard LEDs must also turn red");
-    assertEquals(
-        MatchShotReadiness.REASON_OUTSIDE_ALLIANCE_ZONE,
-        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+  @Test
+  void rightTriggerHasNoDeadZoneBetweenHubAndAllianceZoneLine() throws Exception {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
 
-    SCHEDULER.cancelAll();
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+
+    try {
+      // Between old HUB-center boundary (4.623) and alliance-zone line (5.185) used to run INACTIVE
+      // Ferry.
+      Drive.mInstance.stop();
+      settle(5);
+      Drive.mInstance.setPose(new Pose2d(hubX + 0.2, hubY, Rotation2d.kZero));
+      pressRightTrigger();
+      settle(2);
+      assertEquals(
+          "frc.robot.commands.match.ShootingCommand.Shooting",
+          innerDeferredCommandName(),
+          "inside alliance zone must run HUB Shooting, not inactive Ferry: pose="
+              + Drive.mInstance.getPose()
+              + " alliance="
+              + edu.wpi.first.wpilibj.DriverStation.getAlliance()
+              + " inZone="
+              + FieldLayout.isPoseWithinAllianceZone(false, Drive.mInstance.getPose()));
+      releaseRightTrigger();
+      settle(3);
+
+      // Outside alliance zone runs Ferry (which has an active target there).
+      Drive.mInstance.stop();
+      settle(5);
+      Drive.mInstance.setPose(new Pose2d(6.0, hubY, Rotation2d.kZero));
+      pressRightTrigger();
+      settle(2);
+      assertEquals("frc.robot.commands.match.FerryCommand.Ferry", innerDeferredCommandName());
+      releaseRightTrigger();
+      settle(3);
+    } finally {
+      releaseRightTrigger();
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
   }
 
   @Test

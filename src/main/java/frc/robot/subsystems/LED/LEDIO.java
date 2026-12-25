@@ -27,6 +27,18 @@ public interface LEDIO {
   default void writeOnboardBuffer(AddressableLEDBuffer buffer) {}
 
   /**
+   * Match-mode solid color over the whole display. Drivers that can address a wider hardware range
+   * than the logical strip length should paint that entire range so tail pixels never keep stale
+   * colors. Return true when handled; default false falls back to onboardBuffer + writeBuffer.
+   */
+  default boolean writeSolidColor(int red, int green, int blue) {
+    return false;
+  }
+
+  /** Optional non-blocking health logging (e.g. CANdle voltage and fault flags); default no-op. */
+  default void recordHealthToLog() {}
+
+  /**
    * The single driver-selection entry: constructs only the driver chosen by {@link
    * LEDConstants#HARDWARE} in REAL/SIM (the other physical device is never opened), and the empty
    * implementation in REPLAY. Switching hardware means editing that one constant and redeploying.

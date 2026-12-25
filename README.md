@@ -17,7 +17,7 @@
 | 模式 | Elastic `Robot Mode` 选项 | 行为 |
 |---|---|---|
 | **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；启用视觉定位融合（与 Match 相同）、无自动程序（teleop-only） |
-| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡；按住 X 为省电射球 `Shooting(true)`）、比赛版 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
+| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡；按住 X 为省电射球 `Shooting(true)`）、比赛版 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示位置可用状态（绿灯=当前位置可射球得分或可把球摆渡传回己方，红灯=不在可射/可传范围内）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
 
 切换规则与安全边界：
 

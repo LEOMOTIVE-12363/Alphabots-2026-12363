@@ -25,10 +25,11 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  * legacy effects and the five Day of the Dead themes; theme patterns render the theme gradient with
  * the independently chosen "LED Idle Effect". The selected style is independent of enable state and
  * mechanism activity. In Match mode, the strip and the CANdle onboard LEDs render solid green when
- * a HUB shot is ready ({@link MatchShotReadiness}) and solid red otherwise, leaving the saved Demo
- * pattern/effect selections untouched so switching back to Demo restores them. Global brightness
- * comes from the "/Tuning/LED Brightness (%)" input. Pattern, idle effect, and brightness are
- * power-cycle persistent like the other Elastic settings.
+ * the current pose allows a calibrated HUB scoring shot or a ferry pass back to the alliance side
+ * ({@link MatchShotReadiness}, debounced 0.25 s so color never chatters) and solid red otherwise,
+ * leaving the saved Demo pattern/effect selections untouched so switching back to Demo restores
+ * them. Global brightness comes from the "/Tuning/LED Brightness (%)" input. Pattern, idle effect,
+ * and brightness are power-cycle persistent like the other Elastic settings.
  *
  * <p>All timing derives from the AdvantageKit log timestamp so replays reproduce the exact output;
  * in replay mode nothing is written to NetworkTables or the settings file.
@@ -76,8 +77,14 @@ public class LED extends SubsystemBase {
     new LEDSection(0, LEDConstants.ONBOARD_THUMBNAIL_PIXELS, false, LEDSection.Role.BALL_PATH)
   };
 
+  private static final double MATCH_STATE_DEBOUNCE_SEC = 0.25;
+
   private LEDPattern lastPattern; // restore intent; baseline for spotting operator theme changes
   private int loopsSinceBoot;
+  private boolean matchLedStateInitialized = false;
+  private boolean matchDisplayedCanShoot = false;
+  private boolean matchCandidateCanShoot = false;
+  private double matchCandidateSinceSec = Double.NEGATIVE_INFINITY;
   private LEDTheme activeTheme;
   private LEDTheme previousTheme;
   private double themeTransitionStartSec;
@@ -220,12 +227,15 @@ public class LED extends SubsystemBase {
     double now = Logger.getTimestamp() / 1e6;
     loopsSinceBoot++;
 
-    // Match mode: solid green/red shot-readiness indicator on the strip and onboard LEDs; the
+    io.recordHealthToLog();
+
+    // Match mode: solid green/red zone-action indicator on the strip and onboard LEDs; the
     // saved Demo pattern/effect selections stay untouched so Demo restores them intact.
     if (!DashboardControls.isDemoMode()) {
       renderMatchShotMode(now);
       return;
     }
+    matchLedStateInitialized = false;
 
     LEDPattern pattern = patternChooser.get();
     if (pattern == null) {
@@ -260,25 +270,49 @@ public class LED extends SubsystemBase {
     preview.update(pattern, effect, now);
   }
 
-  /** Renders the Match-mode shot-readiness indicator (green = ready, red = blocked). */
+  /** Renders the Match-mode zone-action indicator (green = scoring shot or ferry pass zone). */
   private void renderMatchShotMode(double now) {
     MatchShotReadiness.Evaluation evaluation = evaluateMatchShot();
-    boolean canShoot = evaluation.canShoot();
+    boolean rawReady = evaluation.canShoot();
+
+    if (!matchLedStateInitialized) {
+      matchLedStateInitialized = true;
+      matchDisplayedCanShoot = rawReady;
+      matchCandidateCanShoot = rawReady;
+      matchCandidateSinceSec = now;
+    } else {
+      if (rawReady != matchCandidateCanShoot) {
+        matchCandidateCanShoot = rawReady;
+        matchCandidateSinceSec = now;
+      }
+      if (matchCandidateCanShoot != matchDisplayedCanShoot
+          && now - matchCandidateSinceSec >= MATCH_STATE_DEBOUNCE_SEC) {
+        matchDisplayedCanShoot = matchCandidateCanShoot;
+      }
+    }
+
+    boolean canShoot = matchDisplayedCanShoot;
     double brightnessPercent = DashboardControls.getLedBrightnessPercent();
     Color color =
         canShoot ? LEDConstants.MATCH_SHOT_READY_COLOR : LEDConstants.MATCH_SHOT_BLOCKED_COLOR;
 
     renderSolidInto(buffer, color, brightnessPercent);
     renderSolidInto(onboardBuffer, color, brightnessPercent);
-    io.writeOnboardBuffer(onboardBuffer);
-    io.writeBuffer(buffer);
+    double scale = brightnessScale(brightnessPercent);
+    int r = IdleEffects.to255(color.red * scale);
+    int g = IdleEffects.to255(color.green * scale);
+    int b = IdleEffects.to255(color.blue * scale);
+    if (!io.writeSolidColor(r, g, b)) {
+      io.writeOnboardBuffer(onboardBuffer);
+      io.writeBuffer(buffer);
+    }
 
     IdleEffect selectedEffect = effectChooser.get();
     if (selectedEffect == null) {
       selectedEffect = IdleEffect.SLOW_FLOW;
     }
     preview.update(LEDPattern.OFF, selectedEffect, now);
-    publishMatchStatus(canShoot, evaluation, brightnessPercent, selectedEffect);
+    publishMatchStatus(canShoot, rawReady, evaluation, brightnessPercent, selectedEffect);
   }
 
   private MatchShotReadiness.Evaluation evaluateMatchShot() {
@@ -314,17 +348,19 @@ public class LED extends SubsystemBase {
 
   private void publishMatchStatus(
       boolean canShoot,
+      boolean rawReady,
       MatchShotReadiness.Evaluation evaluation,
       double brightnessPercent,
       IdleEffect selectedEffect) {
     String effectiveState = brightnessPercent <= 0.0 ? "Off" : (canShoot ? "Green" : "Red");
+    String blockReason = canShoot ? MatchShotReadiness.REASON_NONE : evaluation.blockReason();
     FlowState flowTarget =
         DriverStation.isDisabled() ? FlowState.IDLE : BallFlowTracker.effectiveState();
 
     if (!Logger.hasReplaySource()) {
       SmartDashboard.putString("LED Effective State", effectiveState);
       SmartDashboard.putBoolean("LED Shot Ready", canShoot);
-      SmartDashboard.putString("LED Shot Blocked Reason", evaluation.blockReason());
+      SmartDashboard.putString("LED Shot Blocked Reason", blockReason);
       SmartDashboard.putString(
           "LED Driver",
           hardwareLabel(
@@ -342,7 +378,11 @@ public class LED extends SubsystemBase {
     Logger.recordOutput("LED/SectionLayout", layout.describe());
     Logger.recordOutput("LED/EffectiveState", effectiveState);
     Logger.recordOutput("LED/MatchShotReady", canShoot);
-    Logger.recordOutput("LED/MatchShotBlockReason", evaluation.blockReason());
+    Logger.recordOutput("LED/RawZoneActionReady", rawReady);
+    Logger.recordOutput("LED/MatchShotBlockReason", blockReason);
+    Logger.recordOutput("LED/MatchScoringShotAllowed", evaluation.scoringShotAllowed());
+    Logger.recordOutput("LED/MatchFerryAllowed", evaluation.ferryAllowed());
+    Logger.recordOutput("LED/MatchFerryDistanceMeters", evaluation.ferryTargetDistanceMeters());
     Logger.recordOutput("LED/MatchInAllianceZone", evaluation.inAllianceZone());
     Logger.recordOutput("LED/MatchDistanceToHubMeters", evaluation.distanceToHubMeters());
     Logger.recordOutput("LED/MatchTargetDrumRotps", evaluation.targetDrumRotps());
