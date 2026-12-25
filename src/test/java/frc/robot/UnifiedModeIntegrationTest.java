@@ -617,6 +617,74 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
+  void blueFieldRelativeDriveFollowsFieldAxesAtNonZeroIntakeHeading() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(60)));
+    settle(2);
+    assertEquals(60.0, Drive.mInstance.getPose().getRotation().getDegrees(), 2.0);
+
+    double x0 = Drive.mInstance.getPose().getX();
+    double y0 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 1, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 1, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getX() > x0 + 0.2,
+        "Blue push-forward must move along field +X even when intake heading is 60 deg");
+    assertEquals(y0, Drive.mInstance.getPose().getY(), 0.3);
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(-70)));
+    settle(2);
+    double x1 = Drive.mInstance.getPose().getX();
+    double y1 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 0, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 0, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getY() > y1 + 0.2,
+        "Blue push-left must move along field +Y even when intake heading is -70 deg");
+    assertEquals(x1, Drive.mInstance.getPose().getX(), 0.3);
+  }
+
+  @Test
+  void matchAutoAimTurnsIntakeHeadingTowardBlueHubNotAway() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    Drive.mInstance.setPose(new Pose2d(hubX - 3.0, hubY, Rotation2d.kPi));
+    settle(5);
+
+    pressRightTrigger();
+    settle(150);
+    releaseRightTrigger();
+
+    Pose2d endPose = Drive.mInstance.getPose();
+    double targetRad = Math.atan2(hubY - endPose.getY(), hubX - endPose.getX());
+    double currentRad = endPose.getRotation().getRadians();
+    double errToHub = Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad));
+    double errOpposite =
+        Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad + Math.PI));
+    assertTrue(
+        errToHub < 0.35 && errToHub < errOpposite,
+        "Holding RT on Blue HUB side must aim toward HUB: currentDeg="
+            + Math.toDegrees(currentRad)
+            + " targetDeg="
+            + Math.toDegrees(targetRad));
+  }
+
+  @Test
   void matchAutonomousAndMatchTimeAreExposed() {
     assertNull(container.getAutonomousCommand(), "Demo mode has no autonomous command");
 

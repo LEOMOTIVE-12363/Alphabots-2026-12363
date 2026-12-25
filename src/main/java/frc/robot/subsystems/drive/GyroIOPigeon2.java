@@ -35,7 +35,6 @@ public class GyroIOPigeon2 implements GyroIO {
       pigeon.getConfigurator().apply(new Pigeon2Configuration());
     }
 
-    pigeon.getConfigurator().setYaw(0.0);
     yaw.setUpdateFrequency(Drive.ODOMETRY_FREQUENCY);
     yawVelocity.setUpdateFrequency(50.0);
     pigeon.optimizeBusUtilization();
@@ -57,6 +56,11 @@ public class GyroIOPigeon2 implements GyroIO {
             .toArray(Rotation2d[]::new);
     yawTimestampQueue.clear();
     yawPositionQueue.clear();
+  }
+
+  @Override
+  public void setYaw(double degrees) {
+    pigeon.getConfigurator().setYaw(degrees);
   }
 
   @Override

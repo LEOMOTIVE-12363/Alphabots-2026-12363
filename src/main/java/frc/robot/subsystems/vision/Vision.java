@@ -85,6 +85,10 @@ public class Vision extends SubsystemBase {
     }
 
     PoseEstimate estimate = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2(name);
+    if (estimate != null) {
+      Logger.recordOutput(name + "/TagCount", estimate.tagCount);
+      Logger.recordOutput(name + "/CameraPose", estimate.pose);
+    }
     if (estimate == null
         || (estimate.pose.getX() == 0.0 && estimate.pose.getY() == 0.0)
         || estimate.tagCount < 1) {
@@ -103,11 +107,12 @@ public class Vision extends SubsystemBase {
     Logger.recordOutput(name + "/Estimate/AverageTagDistance", estimate.avgTagDist);
   }
 
-  /** Connected if the "tv" entry has been updated within the last 250ms. */
+  /** Connected if the MegaTag2 pose array has been updated within the last 500ms. */
   private boolean isConnected() {
     return (RobotController.getFPGATime()
-            - LimelightHelpers.getLimelightNTTableEntry(name, "tv").getLastChange())
-        < 250_000;
+            - LimelightHelpers.getLimelightNTTableEntry(name, "botpose_orb_wpiblue")
+                .getLastChange())
+        < 500_000;
   }
 
   public void disable() {

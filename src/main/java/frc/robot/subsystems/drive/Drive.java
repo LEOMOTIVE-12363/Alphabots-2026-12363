@@ -20,6 +20,7 @@ import com.pathplanner.lib.util.PathPlannerLogging;
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
@@ -128,6 +129,24 @@ public class Drive extends SubsystemBase {
     modules[1] = new Module(frModuleIO, 1, TunerConstants.FrontRight);
     modules[2] = new Module(blModuleIO, 2, TunerConstants.BackLeft);
     modules[3] = new Module(brModuleIO, 3, TunerConstants.BackRight);
+
+    // Internal poseEstimator tracks the TunerConstants frame (heading = non-intake axis +X_T).
+    // Public
+    // pose/heading use the intake-forward frame, whose +X points opposite to X_T. Blue starts
+    // assuming
+    // intake faces field +X (0 deg) and Red assuming intake faces field -X (180 deg).
+    boolean isRedStartup =
+        DriverStation.getAlliance().isPresent()
+            && DriverStation.getAlliance().get() == Alliance.Red;
+    double initialInternalYawRad = isRedStartup ? 0.0 : Math.PI;
+    gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
+    rawGyroRotation = new Rotation2d(initialInternalYawRad);
+    poseEstimator =
+        new SwerveDrivePoseEstimator(
+            kinematics,
+            rawGyroRotation,
+            lastModulePositions,
+            new Pose2d(0.0, 0.0, rawGyroRotation));
 
     var statusSignalList = new ArrayList<BaseStatusSignal>();
     Collections.addAll(statusSignalList, gyroIO.getStatusSignals());
@@ -283,7 +302,7 @@ public class Drive extends SubsystemBase {
    * to the main competition code.
    */
   public void runVelocity(ChassisSpeeds speeds, boolean allowStartupAlign) {
-    speeds = DashboardControls.applyDriveLimits(speeds);
+    speeds = DashboardControls.applyDriveLimits(flipFrameSpeeds(speeds));
 
     // Calculate module setpoints
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
@@ -356,7 +375,8 @@ public class Drive extends SubsystemBase {
    */
   public void runVelocityWithCenterOfRotation(
       ChassisSpeeds speeds, Translation2d centerOfRotation) {
-    speeds = DashboardControls.applyDriveLimits(speeds);
+    speeds = DashboardControls.applyDriveLimits(flipFrameSpeeds(speeds));
+    centerOfRotation = new Translation2d(-centerOfRotation.getX(), -centerOfRotation.getY());
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
     SwerveModuleState[] setpointStates =
         kinematics.toSwerveModuleStates(discreteSpeeds, centerOfRotation);
@@ -419,7 +439,7 @@ public class Drive extends SubsystemBase {
   /** Returns the measured chassis speeds of the robot. */
   @AutoLogOutput(key = "SwerveChassisSpeeds/Measured")
   public ChassisSpeeds getChassisSpeeds() {
-    return kinematics.toChassisSpeeds(getModuleStates());
+    return flipFrameSpeeds(kinematics.toChassisSpeeds(getModuleStates()));
   }
 
   /** Returns the position of each module in radians. */
@@ -443,7 +463,11 @@ public class Drive extends SubsystemBase {
   /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    return poseEstimator.getEstimatedPosition();
+    Pose2d internal = poseEstimator.getEstimatedPosition();
+    Rotation2d intakeHeading =
+        Rotation2d.fromRadians(
+            MathUtil.angleModulus(internal.getRotation().getRadians() + Math.PI));
+    return new Pose2d(internal.getTranslation(), intakeHeading);
   }
 
   /** Returns the current odometry rotation. */
@@ -457,11 +481,18 @@ public class Drive extends SubsystemBase {
    * offset and let the next raw gyro sample revert the reset.
    */
   public void setPose(Pose2d pose) {
-    poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
+    Rotation2d internalHeading =
+        Rotation2d.fromRadians(MathUtil.angleModulus(pose.getRotation().getRadians() - Math.PI));
+    Pose2d internalPose = new Pose2d(pose.getTranslation(), internalHeading);
+    poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), internalPose);
     if (Constants.currentMode == Mode.SIM) {
-      rawGyroRotation = pose.getRotation();
-      MapleSimArena.getInstance().setRobotPose(pose);
+      MapleSimArena.getInstance().setRobotPose(internalPose);
     }
+  }
+
+  private static ChassisSpeeds flipFrameSpeeds(ChassisSpeeds speeds) {
+    return new ChassisSpeeds(
+        -speeds.vxMetersPerSecond, -speeds.vyMetersPerSecond, speeds.omegaRadiansPerSecond);
   }
 
   private void updateOdometry() {
