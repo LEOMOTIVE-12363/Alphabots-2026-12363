@@ -20,7 +20,6 @@ import com.pathplanner.lib.util.PathPlannerLogging;
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
-import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
@@ -132,11 +131,8 @@ public class Drive extends SubsystemBase {
     modules[2] = new Module(blModuleIO, 2, TunerConstants.BackLeft);
     modules[3] = new Module(brModuleIO, 3, TunerConstants.BackRight);
 
-    // Internal poseEstimator tracks the TunerConstants frame (heading = non-intake axis +X_T).
-    // Public
-    // pose/heading use the intake-forward frame, whose +X points opposite to X_T. Blue starts
-    // assuming
-    // intake faces field +X (0 deg) and Red assuming intake faces field -X (180 deg).
+    // Standard WPILib robot frame: +X is the shooter/front axis (kinematics +X). Blue starts
+    // assuming +X faces field +X (0 deg) and Red assuming +X faces field -X (180 deg).
     if (Constants.currentMode == Mode.REAL && DriverStation.getAlliance().isPresent()) {
       applyStartupHeading(DriverStation.getAlliance().get() == Alliance.Red);
     }
@@ -302,7 +298,7 @@ public class Drive extends SubsystemBase {
    * to the main competition code.
    */
   public void runVelocity(ChassisSpeeds speeds, boolean allowStartupAlign) {
-    speeds = DashboardControls.applyDriveLimits(flipFrameSpeeds(speeds));
+    speeds = DashboardControls.applyDriveLimits(speeds);
 
     // Calculate module setpoints
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
@@ -375,8 +371,7 @@ public class Drive extends SubsystemBase {
    */
   public void runVelocityWithCenterOfRotation(
       ChassisSpeeds speeds, Translation2d centerOfRotation) {
-    speeds = DashboardControls.applyDriveLimits(flipFrameSpeeds(speeds));
-    centerOfRotation = new Translation2d(-centerOfRotation.getX(), -centerOfRotation.getY());
+    speeds = DashboardControls.applyDriveLimits(speeds);
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(speeds, 0.02);
     SwerveModuleState[] setpointStates =
         kinematics.toSwerveModuleStates(discreteSpeeds, centerOfRotation);
@@ -439,7 +434,7 @@ public class Drive extends SubsystemBase {
   /** Returns the measured chassis speeds of the robot. */
   @AutoLogOutput(key = "SwerveChassisSpeeds/Measured")
   public ChassisSpeeds getChassisSpeeds() {
-    return flipFrameSpeeds(kinematics.toChassisSpeeds(getModuleStates()));
+    return kinematics.toChassisSpeeds(getModuleStates());
   }
 
   /** Returns the position of each module in radians. */
@@ -463,7 +458,7 @@ public class Drive extends SubsystemBase {
   /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    return toPublicPose(poseEstimator.getEstimatedPosition());
+    return poseEstimator.getEstimatedPosition();
   }
 
   /** Returns the current odometry rotation. */
@@ -478,15 +473,14 @@ public class Drive extends SubsystemBase {
    */
   public void setPose(Pose2d pose) {
     poseExplicitlySet = true;
-    Pose2d internalPose = toInternalPose(pose);
-    poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), internalPose);
+    poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
     if (Constants.currentMode == Mode.SIM) {
-      MapleSimArena.getInstance().setRobotPose(internalPose);
+      MapleSimArena.getInstance().setRobotPose(pose);
     }
   }
 
   private void applyStartupHeading(boolean isRed) {
-    double initialInternalYawRad = isRed ? 0.0 : Math.PI;
+    double initialInternalYawRad = isRed ? Math.PI : 0.0;
     gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
     rawGyroRotation = new Rotation2d(initialInternalYawRad);
     poseEstimator =
@@ -496,25 +490,6 @@ public class Drive extends SubsystemBase {
             lastModulePositions,
             new Pose2d(0.0, 0.0, rawGyroRotation));
     startupHeadingInitialized = true;
-  }
-
-  static Pose2d toPublicPose(Pose2d internalPose) {
-    Rotation2d heading =
-        Rotation2d.fromRadians(
-            MathUtil.angleModulus(internalPose.getRotation().getRadians() + Math.PI));
-    return new Pose2d(internalPose.getTranslation(), heading);
-  }
-
-  static Pose2d toInternalPose(Pose2d publicPose) {
-    Rotation2d heading =
-        Rotation2d.fromRadians(
-            MathUtil.angleModulus(publicPose.getRotation().getRadians() - Math.PI));
-    return new Pose2d(publicPose.getTranslation(), heading);
-  }
-
-  private static ChassisSpeeds flipFrameSpeeds(ChassisSpeeds speeds) {
-    return new ChassisSpeeds(
-        -speeds.vxMetersPerSecond, -speeds.vyMetersPerSecond, speeds.omegaRadiansPerSecond);
   }
 
   private void updateOdometry() {
@@ -565,7 +540,7 @@ public class Drive extends SubsystemBase {
       double timestampSeconds,
       Matrix<N3, N1> visionMeasurementStdDevs) {
     poseEstimator.addVisionMeasurement(
-        toInternalPose(visionRobotPoseMeters), timestampSeconds, visionMeasurementStdDevs);
+        visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
   }
 
   /** Returns the maximum linear speed in meters per sec. */

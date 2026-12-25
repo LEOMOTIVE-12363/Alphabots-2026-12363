@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.networktables.NetworkTableInstance;
@@ -622,6 +623,37 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
+  void drivePoseUsesStandardShooterPlusXWithout180Offset() {
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(40.0)));
+    assertEquals(40.0, Drive.mInstance.getPose().getRotation().getDegrees(), 1e-4);
+  }
+
+  @Test
+  void visionConversionAndStepLimiterPreventViolentTagReacquisitionJumps() {
+    Pose2d converted =
+        Vision.toShooterFramePose(new Pose2d(5.0, 4.0, Rotation2d.fromDegrees(-20.0)));
+    assertEquals(5.0, converted.getX(), 1e-9);
+    assertEquals(4.0, converted.getY(), 1e-9);
+    assertEquals(160.0, converted.getRotation().getDegrees(), 1e-6);
+
+    Pose2d cur = new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0));
+    Pose2d target = new Pose2d(5.0, 3.0, Rotation2d.fromDegrees(100.0));
+    Pose2d firstStep = Vision.limitCorrectionStep(cur, target, 0.12, 0.14);
+    assertEquals(2.12, firstStep.getX(), 1e-6, "single cycle must not jump meters");
+    assertEquals(0.14, firstStep.getRotation().getRadians() - cur.getRotation().getRadians(), 1e-6);
+
+    Pose2d p = cur;
+    for (int i = 0; i < 60; i++) {
+      p = Vision.limitCorrectionStep(p, target, 0.12, 0.14);
+    }
+    assertEquals(target.getX(), p.getX(), 1e-6, "rate-limited correction must still converge");
+    assertEquals(
+        0.0,
+        MathUtil.angleModulus(p.getRotation().getRadians() - target.getRotation().getRadians()),
+        1e-6);
+  }
+
+  @Test
   void firstValidVisionEstimateSeedsPositionAndHeadingAfterRestart() {
     String camName = "limelight_seed_test";
     Vision testVision = new Vision(camName);
@@ -647,8 +679,12 @@ class UnifiedModeIntegrationTest {
     Pose2d pose = Drive.mInstance.getPose();
     assertEquals(5.5, pose.getX(), 0.05, "first valid vision must snap X to camera pose");
     assertEquals(3.2, pose.getY(), 0.05, "first valid vision must snap Y to camera pose");
+    double expectedHeadingRad = Math.toRadians(30.0 + 180.0);
     assertEquals(
-        30.0, pose.getRotation().getDegrees(), 1.0, "first valid vision must snap heading");
+        0.0,
+        Math.abs(MathUtil.angleModulus(pose.getRotation().getRadians() - expectedHeadingRad)),
+        Math.toRadians(1.0),
+        "first valid vision must snap shooter heading");
   }
 
   @Test
