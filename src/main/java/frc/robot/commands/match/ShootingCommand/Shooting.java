@@ -408,6 +408,9 @@ public class Shooting extends Command {
     Feeder.mInstance.setV(0);
 
     if (readyDebouncer.calculate(isReadyToShoot())) {
+      // Start jam/flywheel debounce timers from entry into feeding, never from command initialize.
+      resetJamDetection();
+      flywheelRecovering = false;
       state = States.SHOOT;
     }
   }

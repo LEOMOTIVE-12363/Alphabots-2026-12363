@@ -603,6 +603,11 @@ class UnifiedModeIntegrationTest {
         }
       }
       assertTrue(feeding, "Match Shooting must reach velocity feeding before jam test");
+      // Feeding must run forward cleanly without false UNJAM before any fault is injected.
+      settle(60); // 1.2 s of healthy simulated feed
+      assertTrue(
+          Feeder.mInstance.getVelocitySetpointRotPerSec() > 40.0,
+          "healthy feed must not false-trigger UNJAM after entering SHOOT");
 
       // Force both leader/follower stator currents above new 70 A threshold (80 A > 70 A).
       Indexer.mInstance.setStatorCurrentAmpsOverrideForTest(80.0);
