@@ -8,8 +8,7 @@ import frc.robot.subsystems.Hood.HoodConstants;
 
 public class HoodZeroCommand extends Command {
 
-  private final Debouncer currentDebouncer =
-      new Debouncer(HoodZeroCommandConstants.DEBOUNCE_TIME_SECONDS, DebounceType.kRising);
+  private Debouncer currentDebouncer;
 
   public HoodZeroCommand() {
     addRequirements(Hood.mInstance);
@@ -17,6 +16,8 @@ public class HoodZeroCommand extends Command {
 
   @Override
   public void initialize() {
+    currentDebouncer =
+        new Debouncer(HoodZeroCommandConstants.DEBOUNCE_TIME_SECONDS, DebounceType.kRising);
     Hood.mInstance.setV(HoodZeroCommandConstants.ZEROING_VOLTAGE);
   }
 

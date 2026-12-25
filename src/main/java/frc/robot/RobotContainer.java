@@ -1,20 +1,27 @@
 package frc.robot;
 
+import com.pathplanner.lib.auto.AutoBuilder;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
+import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
-import edu.wpi.first.wpilibj2.command.FunctionalCommand;
-import edu.wpi.first.wpilibj2.command.Subsystem;
-import frc.robot.commands.DriveCommands.DriveCommands;
-import frc.robot.commands.DriveCommands.DriveCommandsConstants;
-import frc.robot.commands.IntakeCommand.IntakeCommand;
+import edu.wpi.first.wpilibj2.command.InstantCommand;
+import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
+import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
+import frc.robot.commands.HoodZeroCommand.HoodZeroCommand;
 import frc.robot.commands.IntakeDeployZeroCommand.IntakeDeployZeroCommand;
-import frc.robot.commands.ShootingCommand.Shooting;
+import frc.robot.commands.match.AutoCommands.AutoCommands;
+import frc.robot.commands.match.AutoCommands.BlockAutoBuilder;
+import frc.robot.commands.match.DriveCommands.DriveCommands;
+import frc.robot.commands.match.FerryCommand.Ferry;
+import frc.robot.commands.match.ShootingCommand.Shooting;
+import frc.robot.commands.match.ShootingCommand.ShootingConstants;
 import frc.robot.generated.TunerConstants;
 import frc.robot.simulation.FuelSimulation;
 import frc.robot.simulation.MapleSimArena;
@@ -33,26 +40,46 @@ import frc.robot.subsystems.drive.GyroIOSim;
 import frc.robot.subsystems.drive.ModuleIO;
 import frc.robot.subsystems.drive.ModuleIOSim;
 import frc.robot.subsystems.drive.ModuleIOTalonFX;
-import frc.robot.util.BallFlowTracker;
+import frc.robot.subsystems.vision.Vision;
 import frc.robot.util.DashboardControls;
-import frc.robot.util.DriverControls;
-import frc.robot.util.DriverControls.Action;
-import frc.robot.util.OperatorStatus;
+import java.util.Set;
 import org.littletonrobotics.junction.Logger;
+import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
 
 /**
- * This class is where the bulk of the robot should be declared. Since Command-based is a
- * "declarative" paradigm, very little robot logic should actually be handled in the {@link Robot}
- * periodic methods (other than the scheduler calls). Instead, the structure of the robot (including
- * subsystems, commands, and button mappings) should be declared here.
+ * Unified robot container supporting both the Match (competition, from main) and Demo programs in a
+ * single codebase, selectable from Elastic via the "Robot Mode" chooser.
+ *
+ * <p>Both modes use one Xbox controller on DS port {@value #CONTROLLER_PORT} and share the Match
+ * button layout so the driver uses the same controls in both programs:
+ *
+ * <ul>
+ *   <li>RB: Demo shooting (Elastic limits) in Demo; Match shoot/ferry auto-aim in Match
+ *   <li>A: Energy-save shooting (mode-appropriate implementation)
+ *   <li>LT (hold): Intake; RT / LB: reverse eject; X (hold): Manual (mode-appropriate)
+ *   <li>Y: Hood + intake-outward homing; D-pad Left: intake-inward homing; B: heading reset (works
+ *       while disabled)
+ *   <li>D-pad Up/Down: Demo flywheel limit +-5% in Demo; Match kSpeed +-0.01 in Match
+ *   <li>Back: cycle LED theme (Demo only); Start: cycle LED idle effect in Demo (Match keeps the
+ *       sim-only field reset)
+ * </ul>
+ *
+ * <p>Demo-only effects (LED strip output, dashboard Drive/Turn/Flywheel speed limits, Elastic Hood
+ * Angle %) apply ONLY in Demo mode. Vision AprilTag localization and autonomous routines run ONLY
+ * in Match mode. Mode switches from Elastic are honored only while the robot is Disabled.
  */
 public class RobotContainer {
-  // Subsystems
-  private final Drive drive;
+  /** Single Xbox controller slot used by both Demo and Match modes (drag pad to DS slot 1). */
+  public static final int CONTROLLER_PORT = 1;
 
-  // Touching each singleton here forces its class to initialize at boot, which runs the
-  // constructor and flashes the motor config (gear ratio, PID, etc). Without an eager reference
-  // these only initialize on first button press, so the config is never applied at deploy.
+  public static final String MODE_CHOOSER_KEY = "Robot Mode";
+  public static final String MODE_CHOOSER_TOPIC = "/SmartDashboard/" + MODE_CHOOSER_KEY;
+
+  private static final double K_SPEED_TUNE_STEP = 0.01;
+  private static final double DEMO_FLYWHEEL_LIMIT_STEP = 5.0;
+
+  // Shared hardware subsystems (each singleton touched once so motor configs flash at boot).
+  private final Drive drive;
   private final Drum drum = Drum.mInstance;
   private final FeedPath feedPath = FeedPath.mInstance;
   private final Feeder feeder = Feeder.mInstance;
@@ -62,43 +89,18 @@ public class RobotContainer {
   private final IntakeRoller intakeRoller = IntakeRoller.mInstance;
   private final LED led = LED.mInstance;
 
-  // Port 1 is the preferred demo controller; port 0 provides the full control set.
-  private final DriverControls controls = new DriverControls();
+  // Initialized after Drive.mInstance is set because Vision's periodic reads the drive pose.
+  private final Vision vision;
 
-  // Latched intake (2026-10-26; intent model since 2026-10-27, decisions 0016→0022→0023): LT is
-  // strictly press-on / press-off. The latch is an INTENT (intakeLatchDesired), independent of
-  // whether the intake command is currently scheduled: mechanism commands (Shooting, Manual, the
-  // homing retract) merely BORROW the shared subsystems — when they finish, the poll reschedules
-  // the intake and collection resumes by itself. Only these clear the intent: a second LT press,
-  // an outtake press, a robot disable, and the source pad disconnecting/losing priority —
-  // those never resume on their own; the operator presses LT again.
-  //
-  // Edge semantics (2026-10-27, decision 0022): the toggle is driven by REAL button edges polled
-  // every loop — not by a "has control AND pressed" trigger, whose condition regaining truth
-  // masquerades as a press. While a pad is disconnected its button reads are garbage, so its
-  // edge state is frozen and the reconnect loop only resynchronizes the baseline — a hold that
-  // spanned the disconnect is not a new press either.
-  private boolean intakeLatchDesired;
-  private int intakeLatchSource = -1;
-  private final Command latchedIntake =
-      new IntakeCommand().onlyWhile(() -> controls.activePort() == intakeLatchSource);
-  private final boolean[] intakeHeldLastLoop = new boolean[2];
-  private final boolean[] intakeConnectedLastLoop = new boolean[2];
-
-  private boolean creepLatchDesired;
-  private int creepLatchSource = -1;
-  private int creepLatchPov = -1;
-  private int creepPovLastLoop = -1;
-  private boolean creepConnectedLastLoop;
-  private final Command latchedCreep;
+  private final CommandXboxController controller = new CommandXboxController(CONTROLLER_PORT);
+  private final LoggedDashboardChooser<Command> autoChooser;
+  private final BlockAutoBuilder blockAutoBuilder = new BlockAutoBuilder();
+  final LoggedDashboardChooser<String> modeChooser;
 
   /** The container for the robot. Contains subsystems, OI devices, and commands. */
   public RobotContainer() {
     switch (Constants.currentMode) {
       case REAL:
-        // Real robot, instantiate hardware IO implementations
-        // ModuleIOTalonFX is intended for modules with TalonFX drive, TalonFX turn, and
-        // a CANcoder
         drive =
             new Drive(
                 new GyroIOPigeon2(),
@@ -106,29 +108,9 @@ public class RobotContainer {
                 new ModuleIOTalonFX(TunerConstants.FrontRight),
                 new ModuleIOTalonFX(TunerConstants.BackLeft),
                 new ModuleIOTalonFX(TunerConstants.BackRight));
-        Drive.mInstance = drive;
-
-        // The ModuleIOTalonFXS implementation provides an example implementation for
-        // TalonFXS controller connected to a CANdi with a PWM encoder. The
-        // implementations
-        // of ModuleIOTalonFX, ModuleIOTalonFXS, and ModuleIOSpark (from the Spark
-        // swerve
-        // template) can be freely intermixed to support alternative hardware
-        // arrangements.
-        // Please see the AdvantageKit template documentation for more information:
-        // https://docs.advantagekit.org/getting-started/template-projects/talonfx-swerve-template#custom-module-implementations
-        //
-        // drive =
-        // new Drive(
-        // new GyroIOPigeon2(),
-        // new ModuleIOTalonFXS(TunerConstants.FrontLeft),
-        // new ModuleIOTalonFXS(TunerConstants.FrontRight),
-        // new ModuleIOTalonFXS(TunerConstants.BackLeft),
-        // new ModuleIOTalonFXS(TunerConstants.BackRight));
         break;
 
       case SIM:
-        // Sim robot: maple-sim arena + AdvantageKit drive IO (official hardware-abstraction path)
         var driveSimulation = MapleSimArena.getInstance().getDriveSimulation();
         FuelSimulation.configure(driveSimulation);
         drive =
@@ -138,12 +120,10 @@ public class RobotContainer {
                 new ModuleIOSim(driveSimulation.getModules()[1]),
                 new ModuleIOSim(driveSimulation.getModules()[2]),
                 new ModuleIOSim(driveSimulation.getModules()[3]));
-        Drive.mInstance = drive;
         drive.setPose(MapleSimArena.getInstance().getRobotPose());
         break;
 
       default:
-        // Replayed robot, disable IO implementations
         drive =
             new Drive(
                 new GyroIO() {},
@@ -151,385 +131,348 @@ public class RobotContainer {
                 new ModuleIO() {},
                 new ModuleIO() {},
                 new ModuleIO() {});
-        Drive.mInstance = drive;
         break;
     }
     Drive.mInstance = drive;
-    latchedCreep =
-        DriveCommands.joystickDrive(
-                drive,
-                () -> -controls.leftY() * 0.9 + creepOffsetX(),
-                () -> -controls.leftX() * 0.9 + creepOffsetY(),
-                () -> -controls.rightX())
-            .onlyWhile(() -> controls.activePort() == creepLatchSource);
+    vision = Vision.mInstance;
 
-    // Demo robot: no autonomous routines, no vision — teleop only.
+    // Match autonomous routines (used when Match mode is selected; Demo mode has no auto).
+    autoChooser = new LoggedDashboardChooser<>("Auto Choices", AutoBuilder.buildAutoChooser());
+    autoChooser.addOption("PID Path Only", AutoCommands.pidTestPathAuto());
+    autoChooser.addOption("Block Auto (dashboard)", blockAutoBuilder.buildCommand());
+    autoChooser.addOption(
+        "Drive Wheel Radius Characterization", DriveCommands.wheelRadiusCharacterization(drive));
+    autoChooser.addOption(
+        "Drive Simple FF Characterization", DriveCommands.feedforwardCharacterization(drive));
+    autoChooser.addOption(
+        "Drive SysId (Quasistatic Forward)",
+        drive.sysIdQuasistatic(SysIdRoutine.Direction.kForward));
+    autoChooser.addOption(
+        "Drive SysId (Quasistatic Reverse)",
+        drive.sysIdQuasistatic(SysIdRoutine.Direction.kReverse));
+    autoChooser.addOption(
+        "Drive SysId (Dynamic Forward)", drive.sysIdDynamic(SysIdRoutine.Direction.kForward));
+    autoChooser.addOption(
+        "Drive SysId (Dynamic Reverse)", drive.sysIdDynamic(SysIdRoutine.Direction.kReverse));
 
-    // Configure the button bindings
+    modeChooser = new LoggedDashboardChooser<>(MODE_CHOOSER_KEY);
+    modeChooser.addDefaultOption(DashboardControls.MODE_DEMO, DashboardControls.MODE_DEMO);
+    modeChooser.addOption(DashboardControls.MODE_MATCH, DashboardControls.MODE_MATCH);
+
+    boolean initialDemo = DashboardControls.isDemoMode();
+    selectModeOnChooser(initialDemo ? DashboardControls.MODE_DEMO : DashboardControls.MODE_MATCH);
+    applyMode(initialDemo);
+    SmartDashboard.putString("Robot Mode Status", "当前: " + (initialDemo ? "Demo" : "Match"));
+
     configureButtonBindings();
   }
 
-  /** Bind shared and full-only actions, plus the demo pad's two LED selectors. */
+  private boolean isDemoMode() {
+    return DashboardControls.isDemoMode();
+  }
+
+  private boolean isMatchMode() {
+    return DashboardControls.isMatchMode();
+  }
+
+  /**
+   * Polls the Elastic "Robot Mode" chooser. Call once per robot loop before {@code
+   * CommandScheduler.run()}. Switching modes is only allowed while Disabled; an attempt while
+   * Enabled is rejected and the chooser is snapped back to the active mode so Elastic shows the
+   * truth.
+   */
+  public void pollRobotMode() {
+    modeChooser.periodic();
+    String selected = modeChooser.get();
+    Boolean desiredDemo = null;
+    if (DashboardControls.MODE_DEMO.equals(selected)) {
+      desiredDemo = Boolean.TRUE;
+    } else if (DashboardControls.MODE_MATCH.equals(selected)) {
+      desiredDemo = Boolean.FALSE;
+    }
+    if (desiredDemo == null || desiredDemo.booleanValue() == DashboardControls.isDemoMode()) {
+      return;
+    }
+
+    if (!DriverStation.isDisabled()) {
+      selectModeOnChooser(
+          DashboardControls.isDemoMode()
+              ? DashboardControls.MODE_DEMO
+              : DashboardControls.MODE_MATCH);
+      String status = "切换被拒绝: 请先将机器人置于 Disabled 再切换 Demo / Match";
+      SmartDashboard.putString("Robot Mode Status", status);
+      Logger.recordOutput("RobotMode/SwitchRejectedWhileEnabled", true);
+      return;
+    }
+
+    switchMode(desiredDemo.booleanValue());
+  }
+
+  private void switchMode(boolean demo) {
+    CommandScheduler.getInstance().cancelAll();
+    applyMode(demo);
+    String status = "已切换至 " + (demo ? "Demo" : "Match") + " 模式";
+    SmartDashboard.putString("Robot Mode Status", status);
+    SmartDashboard.putString(
+        "Active Robot Mode", demo ? DashboardControls.MODE_DEMO : DashboardControls.MODE_MATCH);
+    Logger.recordOutput(
+        "RobotMode/CurrentMode", demo ? DashboardControls.MODE_DEMO : DashboardControls.MODE_MATCH);
+    Logger.recordOutput("RobotMode/SwitchRejectedWhileEnabled", false);
+  }
+
+  private void applyMode(boolean demo) {
+    DashboardControls.setDemoMode(demo);
+    if (demo) {
+      vision.disable();
+    } else {
+      vision.enable();
+    }
+
+    if (demo) {
+      hood.setDefaultCommand(
+          Commands.run(
+              () -> hood.setPositionRot(DashboardControls.getHoodTargetDeg() / 360.0), hood));
+      drive.setDefaultCommand(
+          frc.robot.commands.DriveCommands.DriveCommands.joystickDrive(
+              drive,
+              () -> -controller.getLeftY() * 0.9,
+              () -> -controller.getLeftX() * 0.9,
+              () -> -controller.getRightX()));
+    } else {
+      hood.removeDefaultCommand();
+      drive.setDefaultCommand(
+          DriveCommands.joystickDrive(
+              drive,
+              () -> -controller.getLeftY() * 0.9,
+              () -> -controller.getLeftX() * 0.9,
+              () -> -controller.getRightX()));
+    }
+
+    SmartDashboard.putString(
+        "Active Robot Mode", demo ? DashboardControls.MODE_DEMO : DashboardControls.MODE_MATCH);
+    SmartDashboard.putBoolean("Demo Mode Active", demo);
+    SmartDashboard.putBoolean("Match Mode Active", !demo);
+  }
+
+  private static void selectModeOnChooser(String name) {
+    NetworkTableInstance.getDefault().getEntry(MODE_CHOOSER_TOPIC + "/selected").setString(name);
+  }
+
   private void configureButtonBindings() {
-    drive.setDefaultCommand(
-        DriveCommands.joystickDrive(
-            drive,
-            () -> -controls.leftY() * 0.9,
-            () -> -controls.leftX() * 0.9,
-            () -> -controls.rightX()));
-    hood.setDefaultCommand(
-        Commands.run(
-            () -> hood.setPositionRot(DashboardControls.getHoodTargetDeg() / 360.0), hood));
+    // ---- Shared buttons (identical behavior in Demo and Match, main layout on port 1) ----
+    controller
+        .b()
+        .onTrue(
+            Commands.runOnce(
+                    () -> {
+                      boolean isFlipped =
+                          DriverStation.getAlliance().isPresent()
+                              && DriverStation.getAlliance().get() == Alliance.Red;
+                      drive.setPose(
+                          new Pose2d(
+                              drive.getPose().getTranslation(),
+                              isFlipped ? Rotation2d.kPi : Rotation2d.kZero));
+                    },
+                    drive)
+                .ignoringDisable(true));
 
-    controls.onPress(Action.FACE_FORWARD, () -> snapHeadingCommand(Rotation2d.kZero));
-    controls.onPress(Action.FACE_BACK, () -> snapHeadingCommand(Rotation2d.kPi));
-    controls.onPress(Action.FACE_LEFT, () -> snapHeadingCommand(Rotation2d.fromDegrees(90)));
-    controls.onPress(Action.FACE_RIGHT, () -> snapHeadingCommand(Rotation2d.fromDegrees(-90)));
-    controls.onDemoPress(Action.DEMO_FACE_FORWARD, () -> snapHeadingCommand(Rotation2d.kZero));
-    controls.onDemoPress(Action.DEMO_FACE_BACK, () -> snapHeadingCommand(Rotation2d.kPi));
-    controls.onDemoPress(
-        Action.DEMO_FACE_LEFT, () -> snapHeadingCommand(Rotation2d.fromDegrees(90)));
-    controls.onDemoPress(
-        Action.DEMO_FACE_RIGHT, () -> snapHeadingCommand(Rotation2d.fromDegrees(-90)));
-    controls.onPress(Action.RESET_HEADING_FULL, this::resetHeadingCommand);
-    controls.onDemoPress(Action.RESET_HEADING, this::resetHeadingCommand);
-    // INTAKE (LT) is NOT bound here: its latch is driven by pollIntakeLatch()'s real-edge state
-    // machine (see the latched-intake note above) so a control-priority change can never
-    // masquerade as a fresh press.
-    controls.whileHeld(Action.SHOOT, () -> new Shooting(false));
-    controls.onPress(Action.EJECT_FULL, this::reverseFeedPressCommand);
-    controls.onPress(Action.EJECT_FULL, this::stopLatchedIntakeCommand);
-    controls.onRelease(Action.EJECT_FULL, this::reverseFeedReleaseCommand);
-    controls.whileHeld(Action.EJECT_FULL, () -> reverseFeedHeartbeatCommand(true));
-    controls.onDemoPress(Action.EJECT, this::reverseFeedPressCommand);
-    // The outtake press also drops the intake latch — see stopLatchedIntakeCommand for why this
-    // is a separate poll-phase binding rather than part of applyReverseFeedDesired.
-    controls.onDemoPress(Action.EJECT, this::stopLatchedIntakeCommand);
-    controls.onDemoRelease(Action.EJECT, this::reverseFeedReleaseCommand);
-    controls.whileDemoHeld(Action.EJECT, () -> reverseFeedHeartbeatCommand(true));
-    controls.onPress(
-        Action.RETRACT_FULL,
-        () -> new IntakeDeployZeroCommand(IntakeDeployZeroCommand.Direction.INWARD));
-    controls.onDemoPress(Action.CYCLE_LED_THEME, () -> Commands.runOnce(led::cycleTheme));
-    controls.onDemoPress(
-        Action.CYCLE_LED_IDLE_EFFECT, () -> Commands.runOnce(led::cycleIdleEffect));
+    controller
+        .y()
+        .onTrue(
+            new HoodZeroCommand()
+                .alongWith(new IntakeDeployZeroCommand(IntakeDeployZeroCommand.Direction.OUTWARD)));
+    controller
+        .povLeft()
+        .onTrue(new IntakeDeployZeroCommand(IntakeDeployZeroCommand.Direction.INWARD));
+
+    // Reverse eject: press requires Enabled (never starts while disabled); release and disable
+    // always clear the outputs so a held button cannot latch reverse across disable.
+    controller
+        .rightTrigger()
+        .onTrue(
+            new InstantCommand(
+                () -> {
+                  Indexer.mInstance.setV(-3);
+                  Feeder.mInstance.setV(-3);
+                }));
+    controller
+        .rightTrigger()
+        .onFalse(
+            Commands.runOnce(
+                    () -> {
+                      Indexer.mInstance.setV(0);
+                      Feeder.mInstance.setV(0);
+                    })
+                .ignoringDisable(true));
+
+    controller
+        .leftBumper()
+        .onTrue(
+            new InstantCommand(
+                () -> {
+                  Indexer.mInstance.setV(-3);
+                  Feeder.mInstance.setV(-3);
+                  IntakeRoller.mInstance.setV(-3);
+                }));
+    controller
+        .leftBumper()
+        .onFalse(
+            Commands.runOnce(
+                    () -> {
+                      Indexer.mInstance.setV(0);
+                      Feeder.mInstance.setV(0);
+                      IntakeRoller.mInstance.setV(0);
+                    })
+                .ignoringDisable(true));
+
+    // ---- Shooting: RB and A use main positions, mode-specific implementations ----
+    controller
+        .rightBumper()
+        .and(this::isDemoMode)
+        .whileTrue(new frc.robot.commands.ShootingCommand.Shooting(false));
+    controller.rightBumper().and(this::isMatchMode).whileTrue(shootOrFerryCommand());
+
+    controller
+        .a()
+        .and(this::isDemoMode)
+        .whileTrue(new frc.robot.commands.ShootingCommand.Shooting(true));
+    controller
+        .a()
+        .and(this::isMatchMode)
+        .whileTrue(new Shooting(true, () -> -controller.getLeftY(), () -> -controller.getLeftX()));
+
+    // ---- Intake on LT (hold) ----
+    controller
+        .leftTrigger(0.1)
+        .and(this::isDemoMode)
+        .whileTrue(new frc.robot.commands.IntakeCommand.IntakeCommand());
+    controller
+        .leftTrigger(0.1)
+        .and(this::isMatchMode)
+        .whileTrue(new frc.robot.commands.match.IntakeCommand.IntakeCommand());
+
+    // ---- Manual on X (hold) ----
+    controller.x().and(this::isDemoMode).whileTrue(new frc.robot.commands.ManualCommand.Manual());
+    controller
+        .x()
+        .and(this::isMatchMode)
+        .whileTrue(new frc.robot.commands.match.ManualCommand.Manual());
+
+    // ---- D-pad Up/Down: Demo flywheel limit % in Demo, Match kSpeed in Match ----
+    controller
+        .povUp()
+        .and(this::isDemoMode)
+        .onTrue(
+            Commands.runOnce(
+                () -> DashboardControls.adjustFlywheelPercent(DEMO_FLYWHEEL_LIMIT_STEP)));
+    controller
+        .povDown()
+        .and(this::isDemoMode)
+        .onTrue(
+            Commands.runOnce(
+                () -> DashboardControls.adjustFlywheelPercent(-DEMO_FLYWHEEL_LIMIT_STEP)));
+    controller
+        .povUp()
+        .and(this::isMatchMode)
+        .onTrue(
+            Commands.runOnce(
+                () ->
+                    ShootingConstants.kSpeed.set(
+                        ShootingConstants.kSpeed.get() + K_SPEED_TUNE_STEP)));
+    controller
+        .povDown()
+        .and(this::isMatchMode)
+        .onTrue(
+            Commands.runOnce(
+                () ->
+                    ShootingConstants.kSpeed.set(
+                        ShootingConstants.kSpeed.get() - K_SPEED_TUNE_STEP)));
+
+    // ---- Demo-only LED controls on free buttons (Back / Start) ----
+    controller
+        .back()
+        .and(this::isDemoMode)
+        .onTrue(Commands.runOnce(led::cycleTheme).ignoringDisable(true));
+    controller
+        .start()
+        .and(this::isDemoMode)
+        .onTrue(Commands.runOnce(led::cycleIdleEffect).ignoringDisable(true));
+
+    // Match Start keeps main's sim-only field reset (no LED action).
+    controller
+        .start()
+        .and(this::isMatchMode)
+        .onTrue(
+            Commands.runOnce(
+                    () -> {
+                      if (Constants.currentMode == Constants.Mode.SIM
+                          && MapleSimArena.getInstance() != null) {
+                        MapleSimArena.getInstance().resetField();
+                      }
+                    })
+                .ignoringDisable(true));
   }
 
-  private static double dpadCreepInput() {
-    // Invert applyDeadband's range rescale so joystickDrive squares this back to exactly 0.1.
-    return DriveCommandsConstants.DEADBAND
-        + (1.0 - DriveCommandsConstants.DEADBAND) * Math.sqrt(0.1);
+  /** True when the robot is on its alliance side of the HUB. */
+  private boolean isInAllianceArea() {
+    boolean isRed =
+        DriverStation.getAlliance().isPresent()
+            && DriverStation.getAlliance().get() == Alliance.Red;
+    return FieldLayout.isPoseInAllianceArea(isRed, drive.getPose());
   }
 
-  private double creepOffsetX() {
-    if (!creepLatchDesired) {
-      return 0.0;
-    }
-    return switch (creepLatchPov) {
-      case 0 -> dpadCreepInput();
-      case 180 -> -dpadCreepInput();
-      default -> 0.0;
-    };
-  }
-
-  private double creepOffsetY() {
-    if (!creepLatchDesired) {
-      return 0.0;
-    }
-    return switch (creepLatchPov) {
-      case 90 -> -dpadCreepInput();
-      case 270 -> dpadCreepInput();
-      default -> 0.0;
-    };
-  }
-
-  private Command snapHeadingCommand(Rotation2d blueTarget) {
+  /** Match RB: Alliance side of the HUB -> auto-aim Shooting; neutral side -> Ferry. */
+  private Command shootOrFerryCommand() {
     return Commands.defer(
-        () -> {
-          Rotation2d target =
-              DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red
-                  ? blueTarget.plus(Rotation2d.kPi)
-                  : blueTarget;
-          return DriveCommands.joystickDriveToAngle(
-                  drive, () -> -controls.leftY() * 0.9, () -> -controls.leftX() * 0.9, () -> target)
-              .until(() -> Math.abs(controls.rightX()) > DriveCommandsConstants.DEADBAND);
-        },
-        java.util.Set.of(drive));
-  }
-
-  private Command resetHeadingCommand() {
-    return Commands.runOnce(
-            () -> {
-              boolean isFlipped = DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red;
-              drive.setPose(
-                  new Pose2d(
-                      drive.getPose().getTranslation(),
-                      isFlipped ? Rotation2d.kPi : Rotation2d.kZero));
-            },
-            drive)
-        .ignoringDisable(true);
-  }
-
-  // Momentary reverse semantics, preserved from the original pre-DriverControls bindings: one-shot
-  // motor writes with NO subsystem ownership, so a concurrently running Shooting loop overwrites
-  // them — that documented conflict stays (2026-10-22 decision). Press and release both recompute
-  // the outputs the controller in control is asking for (2026-10-23 acceptance fix): a same-loop
-  // takeover used to run the old source's release after the new source's press and zero the motors
-  // mid-hold, and a release/disconnect while disabled was silently dropped by the scheduler,
-  // latching the reverse request past re-enable. The release binding runs while disabled so cleanup
-  // always lands; the press binding does not, so nothing starts while disabled.
-  //
-  // The recompute must run in execute(), not initialize() (2026-10-24 acceptance fix): initialize
-  // fires synchronously at schedule time, i.e. during the button-loop poll — before the execution
-  // phase where an outgoing priority-lost Shooting/Manual hits isFinished() and its end() zeroes
-  // the feeder/indexer/roller. Commands scheduled this loop iterate after long-running ones, so an
-  // execute()-phase write lands after those end() cleanups and a takeover outtake survives; a
-  // poll-phase
-  // write gets clobbered (feeder read 0 V until re-press).
-  private Command reverseFeedPressCommand() {
-    return reverseFeedApplyCommand(false);
+        () ->
+            isInAllianceArea()
+                ? new Shooting(false, () -> -controller.getLeftY(), () -> -controller.getLeftX())
+                : new Ferry(),
+        Set.of(drive, drum, feeder, hood, indexer, intakeDeploy, intakeRoller));
   }
 
   /**
-   * Toggles the latched-intake INTENT from a REAL LT press on {@code port} (decision 0023). The
-   * intent, not the command's schedule state, is the latch. Turning it ON schedules the intake
-   * immediately — a fresh press preempts whatever mechanism command is currently borrowing the
-   * subsystems (the operator asked for intake NOW); if a conflict later interrupts the running
-   * command, the poll reschedules it as soon as the subsystems free up, so collection resumes on
-   * its own. Turning it OFF cancels a running command. Runs from the poll loop outside the
-   * scheduler's execute phase, so schedule()/cancel() take the immediate path.
+   * Returns the autonomous command to run. Match mode uses the dashboard "Auto Choices" selection;
+   * Demo mode intentionally has no autonomous program (teleop-only demo, as on the demo branch).
    */
-  private void toggleIntakeLatchIntent(int port) {
-    if (intakeLatchDesired) {
-      clearIntakeLatchIntent();
-    } else {
-      intakeLatchDesired = true;
-      intakeLatchSource = port;
-      latchedIntake.schedule();
-      if (!latchedIntake.isScheduled()) {
-        // Scheduler dropped it (e.g. disabled): the intent stays off.
-        intakeLatchDesired = false;
-        intakeLatchSource = -1;
-      }
+  public Command getAutonomousCommand() {
+    if (!DashboardControls.isMatchMode()) {
+      return null;
     }
+    autoChooser.periodic();
+    return autoChooser.get();
   }
 
-  /** Drops the intent and stops a running intake command, if any. */
-  private void clearIntakeLatchIntent() {
-    intakeLatchDesired = false;
-    intakeLatchSource = -1;
-    if (latchedIntake.isScheduled()) {
-      latchedIntake.cancel();
-    }
-  }
-
-  /** True when no other command owns any subsystem the intake command requires. */
-  private boolean intakeRequirementsAreFree() {
-    for (Subsystem requirement : latchedIntake.getRequirements()) {
-      Command owner = CommandScheduler.getInstance().requiring(requirement);
-      if (owner != null && owner != latchedIntake) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /**
-   * Real-edge poll for the latched intake — call every robot loop after the scheduler runs. See the
-   * latched-intake field note for the semantics: only a physical press observed while the pad is
-   * connected, in control, and enabled toggles the intent; a disconnect freezes the edge state and
-   * the reconnect loop only resynchronizes it. Disable, disconnect, and priority loss clear the
-   * intent outright (never resume on their own — press LT again). While the intent is on, the poll
-   * keeps the intake command scheduled whenever its subsystems are free, so a finished
-   * Shooting/Manual/homing command resumes collection automatically.
-   */
-  public void pollIntakeLatch() {
-    if (intakeLatchDesired
-        && (DriverStation.isDisabled()
-            || intakeLatchSource < 0
-            || !DriverStation.isJoystickConnected(intakeLatchSource)
-            || controls.activePort() != intakeLatchSource)) {
-      clearIntakeLatchIntent();
-    }
-
-    for (int port = DriverControls.FULL_PORT; port <= DriverControls.DEMO_PORT; port++) {
-      boolean connected = DriverStation.isJoystickConnected(port);
-      boolean connectedLastLoop = intakeConnectedLastLoop[port];
-      intakeConnectedLastLoop[port] = connected;
-      if (!connected) {
-        continue; // button reads are garbage while unplugged: freeze this port's edge state
-      }
-      boolean held = controls.isHeldByPort(port, Action.INTAKE);
-      if (!connectedLastLoop) {
-        // Reconnect loop: resynchronize the baseline only. A hold that spanned the disconnect is
-        // not a new press; a press made during the disconnect becomes a press only on its next
-        // real edge, which is the conservative reading.
-        intakeHeldLastLoop[port] = held;
-        continue;
-      }
-      boolean rising = held && !intakeHeldLastLoop[port];
-      intakeHeldLastLoop[port] = held;
-      if (rising && controls.activePort() == port && !DriverStation.isDisabled()) {
-        toggleIntakeLatchIntent(port);
-      }
-    }
-
-    // Best-effort scheduling while the intent is on. Scheduling blindly would INTERRUPT a
-    // conflicting command (WPILib default), so only schedule when every required subsystem is
-    // free; while Shooting/Manual/homing own them the intake stays yielded, and the first free
-    // loop resumes collection.
-    if (intakeLatchDesired && !latchedIntake.isScheduled() && intakeRequirementsAreFree()) {
-      latchedIntake.schedule();
-    }
-  }
-
-  /**
-   * Polls the full controller's raw POV edges for the latched crawl. A disconnected pad freezes its
-   * edge baseline, and the reconnect loop only resynchronizes it. Same-axis edges stop an active
-   * latch, perpendicular edges are ignored, and disable/disconnect/priority loss clear its intent.
-   */
-  public void pollCreepLatch() {
-    if (creepLatchDesired
-        && (DriverStation.isDisabled()
-            || creepLatchSource != DriverControls.FULL_PORT
-            || !DriverStation.isJoystickConnected(creepLatchSource)
-            || controls.activePort() != creepLatchSource)) {
-      clearCreepLatchIntent();
-    }
-
-    boolean connected = DriverStation.isJoystickConnected(DriverControls.FULL_PORT);
-    if (!connected) {
-      creepConnectedLastLoop = false;
-      return;
-    }
-
-    int pov = fullCreepPov();
-    if (!creepConnectedLastLoop) {
-      creepConnectedLastLoop = true;
-      creepPovLastLoop = pov;
-    } else {
-      boolean rising = pov >= 0 && pov != creepPovLastLoop;
-      creepPovLastLoop = pov;
-      if (rising
-          && controls.activePort() == DriverControls.FULL_PORT
-          && !DriverStation.isDisabled()) {
-        handleCreepEdge(pov);
-      }
-    }
-
-    if (creepLatchDesired && !latchedCreep.isScheduled() && !DriverStation.isDisabled()) {
-      Command driveOwner = CommandScheduler.getInstance().requiring(drive);
-      if (driveOwner == null || driveOwner == drive.getDefaultCommand()) {
-        latchedCreep.schedule();
-      }
-    }
-  }
-
-  private int fullCreepPov() {
-    if (controls.isHeldByPort(DriverControls.FULL_PORT, Action.CREEP_FORWARD)) {
-      return 0;
-    }
-    if (controls.isHeldByPort(DriverControls.FULL_PORT, Action.CREEP_RIGHT)) {
-      return 90;
-    }
-    if (controls.isHeldByPort(DriverControls.FULL_PORT, Action.CREEP_BACK)) {
-      return 180;
-    }
-    if (controls.isHeldByPort(DriverControls.FULL_PORT, Action.CREEP_LEFT)) {
-      return 270;
-    }
-    return -1;
-  }
-
-  private void handleCreepEdge(int pov) {
-    if (creepLatchDesired) {
-      boolean sameAxis = (creepLatchPov == 0 || creepLatchPov == 180) == (pov == 0 || pov == 180);
-      if (sameAxis) {
-        clearCreepLatchIntent();
-      }
-      return;
-    }
-    creepLatchDesired = true;
-    creepLatchSource = DriverControls.FULL_PORT;
-    creepLatchPov = pov;
-  }
-
-  private void clearCreepLatchIntent() {
-    creepLatchDesired = false;
-    creepLatchSource = -1;
-    creepLatchPov = -1;
-    if (latchedCreep.isScheduled()) {
-      latchedCreep.cancel();
-    }
-  }
-
-  /**
-   * An outtake press takes over the feed path AND clears the latch intent (one of the three
-   * intent-killers besides the second LT press): cancel the command in the button poll so its end()
-   * zero-writes land BEFORE the execute-phase -3 V reverse recompute of applyReverseFeedDesired.
-   * Cancelling from inside that recompute instead would defer the latch's end() to loop end (WPILib
-   * 2026 queues in-loop cancels into m_toCancelCommands, processed after the execute phase) and the
-   * zeros would overwrite the fresh reverse outputs.
-   */
-  private Command stopLatchedIntakeCommand() {
-    return Commands.runOnce(this::clearIntakeLatchIntent);
-  }
-
-  private Command reverseFeedReleaseCommand() {
-    return reverseFeedApplyCommand(true);
-  }
-
-  /** One-shot that applies the reverse recompute in execute() — see the note above. */
-  private Command reverseFeedApplyCommand(boolean runsWhenDisabled) {
-    return new FunctionalCommand(
-            () -> {}, this::applyReverseFeedDesired, interrupted -> {}, () -> true)
-        .ignoringDisable(runsWhenDisabled);
-  }
-
-  /**
-   * Write the full reverse outputs requested by the controller currently in control: RT on the full
-   * controller and LB on the demo controller. Releasing or losing the source zeroes them, while a
-   * same-loop takeover converges on the new source's held state. While disabled everything is
-   * zeroed — cleanup lands, starts do not. The heartbeat bindings only drive the display layers.
-   */
-  private void applyReverseFeedDesired() {
-    boolean full =
-        controls.isHeldByActiveController(Action.EJECT_FULL)
-            || controls.isHeldByDemoController(Action.EJECT);
-    if (DriverStation.isDisabled()) {
-      full = false;
-    }
-    Indexer.mInstance.setV(full ? -3 : 0);
-    Feeder.mInstance.setV(full ? -3 : 0);
-    IntakeRoller.mInstance.setV(full ? -3 : 0);
-  }
-
-  private Command reverseFeedHeartbeatCommand(boolean includeIntake) {
-    return Commands.run(
-        () -> {
-          BallFlowTracker.report(
-              includeIntake
-                  ? BallFlowTracker.FlowKind.FULL_REVERSE
-                  : BallFlowTracker.FlowKind.LOCAL_REVERSE);
-          OperatorStatus.report(
-              includeIntake
-                  ? OperatorStatus.Action.REVERSING_FULL
-                  : OperatorStatus.Action.REVERSING_LOCAL);
-        });
-  }
-
-  /**
-   * Dashboard outputs refreshed every loop. The operator-status panel is published separately by
-   * {@link Robot}'s 10 Hz block so it stays live no matter which controller-binding scheme this
-   * class carries.
-   */
+  /** Dashboard outputs refreshed every loop at 10 Hz from Robot.robotPeriodic. */
   public void updateDashboardOutputs() {
     hood.publishDashboard();
-    Logger.recordOutput("Controls/ActiveController", controls.activePort());
-    if (!Logger.hasReplaySource()) {
-      SmartDashboard.putBoolean(
-          "Controller 0 Connected", DriverStation.isJoystickConnected(DriverControls.FULL_PORT));
-      SmartDashboard.putNumber("Active Controller", controls.activePort());
+    SmartDashboard.putString(
+        "Active Robot Mode",
+        DashboardControls.isDemoMode()
+            ? DashboardControls.MODE_DEMO
+            : DashboardControls.MODE_MATCH);
+
+    // Match-like match information visible in Elastic in BOTH modes (match time from DS).
+    SmartDashboard.putNumber("Match Time", Timer.getMatchTime());
+    SmartDashboard.putString("Match Phase", matchPhaseName());
+    SmartDashboard.putBoolean("Robot Enabled", DriverStation.isEnabled());
+    SmartDashboard.putString("Alliance", allianceName());
+
+    if (DashboardControls.isMatchMode()) {
+      blockAutoBuilder.publishSelection();
+      blockAutoBuilder.updatePrebuild();
     }
+  }
+
+  private static String matchPhaseName() {
+    if (DriverStation.isAutonomous()) return "Autonomous";
+    if (DriverStation.isTeleop()) return "Teleop";
+    if (DriverStation.isTest()) return "Test";
+    return "Disabled";
+  }
+
+  private static String allianceName() {
+    if (DriverStation.getAlliance().isEmpty()) return "Unknown";
+    return DriverStation.getAlliance().get() == Alliance.Red ? "Red" : "Blue";
   }
 }

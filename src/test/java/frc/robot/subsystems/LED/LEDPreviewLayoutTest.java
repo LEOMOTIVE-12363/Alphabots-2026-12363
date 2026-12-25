@@ -45,17 +45,65 @@ class LEDPreviewLayoutTest {
   }
 
   @Test
-  void existingTabsAndWidgetCountsArePreserved() {
+  void unifiedTabsAndModeSelectorAndMatchTimeArePresent() {
     List<String> tabNames = new ArrayList<>();
     for (JsonNode tab : root.path("tabs")) {
       tabNames.add(tab.path("name").asText());
     }
 
-    assertEquals(List.of("Teleoperated", "DriverDashboard", "demo", "LED Preview"), tabNames);
+    assertEquals(List.of("DriverDashboard", "Demo", "LED Preview"), tabNames);
+
+    JsonNode driver = tab("DriverDashboard");
+    JsonNode modeChooser = widgetByTopic(driver, "/SmartDashboard/Robot Mode");
     assertAll(
-        () -> assertEquals(0, containers(tab("Teleoperated")).size()),
-        () -> assertEquals(18, containers(tab("DriverDashboard")).size()),
-        () -> assertEquals(22, containers(tab("demo")).size()));
+        () -> assertEquals("ComboBox Chooser", modeChooser.path("type").asText()),
+        () ->
+            assertTrue(modeChooser.path("width").asDouble() >= 512.0, "mode selector is prominent"),
+        () ->
+            assertEquals(
+                "Match Time",
+                widgetByTopic(driver, "/SmartDashboard/Match Time").path("type").asText()),
+        () -> assertTrue(widgetByTopic(driver, "/SmartDashboard/Auto Choices") != null));
+
+    JsonNode demoTab = tab("Demo");
+    assertTrue(widgetByTopic(demoTab, "/SmartDashboard/Robot Mode") != null);
+    for (String key :
+        List.of(
+            "Drive Speed Limit (%)",
+            "Turn Speed Limit (%)",
+            "Flywheel Speed Limit (%)",
+            "Hood Angle (%)",
+            "Force Feed Timeout (s)")) {
+      assertTrue(
+          widgetByTopic(demoTab, "/SmartDashboard/" + key) != null, "missing Demo control " + key);
+    }
+    assertTrue(widgetByTopic(demoTab, "/Tuning/LED Brightness (%)") != null);
+
+    for (JsonNode layoutTab : root.path("tabs")) {
+      List<JsonNode> widgets = containers(layoutTab);
+      for (JsonNode w : widgets) {
+        for (String field : List.of("x", "y", "width", "height")) {
+          assertEquals(
+              0.0,
+              w.path(field).asDouble() % 128.0,
+              layoutTab.path("name").asText() + " alignment");
+        }
+      }
+      for (int i = 0; i < widgets.size(); i++) {
+        for (int j = i + 1; j < widgets.size(); j++) {
+          JsonNode x = widgets.get(i);
+          JsonNode y = widgets.get(j);
+          boolean separated =
+              x.path("x").asDouble() + x.path("width").asDouble() <= y.path("x").asDouble()
+                  || y.path("x").asDouble() + y.path("width").asDouble() <= x.path("x").asDouble()
+                  || x.path("y").asDouble() + x.path("height").asDouble() <= y.path("y").asDouble()
+                  || y.path("y").asDouble() + y.path("height").asDouble() <= x.path("y").asDouble();
+          assertTrue(
+              separated,
+              "overlapping: " + x.path("title").asText() + " vs " + y.path("title").asText());
+        }
+      }
+    }
   }
 
   @Test
@@ -86,7 +134,7 @@ class LEDPreviewLayoutTest {
   @Test
   void allFourLedChoosersUseNativeElasticWidgetContract() {
     List<JsonNode> choosers = new ArrayList<>();
-    for (String tabName : List.of("demo", "LED Preview")) {
+    for (String tabName : List.of("Demo", "LED Preview")) {
       for (JsonNode widget : containers(tab(tabName))) {
         String topic = widget.path("properties").path("topic").asText();
         if (topic.equals(PATTERN_TOPIC) || topic.equals(EFFECT_TOPIC)) {

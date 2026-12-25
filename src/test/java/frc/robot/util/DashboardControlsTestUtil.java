@@ -2,6 +2,7 @@ package frc.robot.util;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import org.littletonrobotics.junction.networktables.LoggedNetworkNumber;
 
 /** Simulates Elastic edits: writes the NT entry, then refreshes the AdvantageKit input. */
@@ -13,6 +14,16 @@ public final class DashboardControlsTestUtil {
   public static final String FLYWHEEL = "Flywheel Speed Limit (%)";
   public static final String HOOD = "Hood Angle (%)";
   public static final String FORCE_FEED_TIMEOUT = "Force Feed Timeout (s)";
+
+  /** Uses an isolated settings file for container-level integration tests. */
+  public static void useSettingsFile(Path path) {
+    DashboardControls.setSettingsFileForTest(new DashboardSettingsFile(path));
+  }
+
+  /** Restores the default settings file backend after integration tests. */
+  public static void clearSettingsFile() {
+    DashboardControls.setSettingsFileForTest(null);
+  }
 
   /** Writes a value as Elastic would and makes it visible to the robot code. */
   public static void set(String label, double value) {

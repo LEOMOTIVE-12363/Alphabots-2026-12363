@@ -3,37 +3,128 @@
   "grid_size": 128,
   "tabs": [
     {
-      "name": "Teleoperated",
-      "grid_layout": {
-        "layouts": [],
-        "containers": []
-      }
-    },
-    {
       "name": "DriverDashboard",
       "grid_layout": {
         "layouts": [],
         "containers": [
           {
-            "title": "CurrentShift",
+            "title": "模式选择 Robot Mode (Demo / Match)",
+            "type": "ComboBox Chooser",
+            "width": 512.0,
+            "height": 256.0,
+            "properties": {
+              "topic": "/SmartDashboard/Robot Mode",
+              "period": 0.06,
+              "sort_options": false
+            },
             "x": 0.0,
-            "y": 0.0,
+            "y": 0.0
+          },
+          {
+            "title": "当前生效模式 Active Mode",
+            "type": "Large Text Display",
+            "width": 384.0,
+            "height": 256.0,
+            "properties": {
+              "topic": "/SmartDashboard/Active Robot Mode",
+              "period": 0.06,
+              "data_type": "string"
+            },
+            "x": 512.0,
+            "y": 0.0
+          },
+          {
+            "title": "切换状态 Switch Status",
+            "type": "Text Display",
+            "width": 512.0,
+            "height": 256.0,
+            "properties": {
+              "topic": "/SmartDashboard/Robot Mode Status",
+              "period": 0.06,
+              "data_type": "string",
+              "show_submit_button": false
+            },
+            "x": 896.0,
+            "y": 0.0
+          },
+          {
+            "title": "Match Time (比赛时间)",
+            "type": "Match Time",
+            "width": 512.0,
+            "height": 256.0,
+            "properties": {
+              "topic": "/SmartDashboard/Match Time",
+              "period": 0.06,
+              "data_type": "double",
+              "time_display_mode": "Minutes and Seconds",
+              "red_start_time": 15,
+              "yellow_start_time": 30
+            },
+            "x": 1408.0,
+            "y": 0.0
+          },
+          {
+            "title": "Match Phase (阶段)",
+            "type": "Large Text Display",
+            "width": 384.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Match Phase",
+              "period": 0.06,
+              "data_type": "string"
+            },
+            "x": 0.0,
+            "y": 256.0
+          },
+          {
+            "title": "Alliance (红蓝方)",
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Alliance",
+              "period": 0.06,
+              "data_type": "string",
+              "show_submit_button": false
+            },
+            "x": 384.0,
+            "y": 256.0
+          },
+          {
+            "title": "Robot Enabled",
+            "type": "Boolean Box",
+            "width": 128.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Robot Enabled",
+              "period": 0.06,
+              "data_type": "boolean",
+              "true_color": 4283215696,
+              "false_color": 4294198070,
+              "true_icon": "Checkmark",
+              "false_icon": "X"
+            },
+            "x": 640.0,
+            "y": 256.0
+          },
+          {
+            "title": "Shift 信息",
             "type": "Large Text Display",
+            "width": 384.0,
+            "height": 128.0,
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/Shift/CurrentShift",
               "period": 0.06,
               "data_type": "string"
-            }
+            },
+            "x": 768.0,
+            "y": 256.0
           },
           {
-            "title": "RemainingTime",
-            "x": 256.0,
-            "y": 256.0,
-            "width": 512.0,
-            "height": 256.0,
+            "title": "Shift Remaining",
             "type": "Match Time",
+            "width": 256.0,
+            "height": 128.0,
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/Shift/RemainingTime",
               "period": 0.06,
@@ -41,31 +132,28 @@
               "time_display_mode": "Minutes and Seconds",
               "red_start_time": 15,
               "yellow_start_time": 30
-            }
+            },
+            "x": 1152.0,
+            "y": 256.0
           },
           {
-            "title": "MatchTime",
-            "x": 256.0,
-            "y": 0.0,
-            "width": 512.0,
-            "height": 256.0,
-            "type": "Match Time",
+            "title": "Auto Choices (比赛自动选择)",
+            "type": "ComboBox Chooser",
+            "width": 384.0,
+            "height": 128.0,
             "properties": {
-              "topic": "/AdvantageKit/DriverStation/MatchTime",
+              "topic": "/SmartDashboard/Auto Choices",
               "period": 0.06,
-              "data_type": "double",
-              "time_display_mode": "Minutes and Seconds",
-              "red_start_time": 15,
-              "yellow_start_time": 30
-            }
+              "sort_options": false
+            },
+            "x": 0.0,
+            "y": 384.0
           },
           {
             "title": "drumReady",
-            "x": 128.0,
-            "y": 384.0,
+            "type": "Boolean Box",
             "width": 128.0,
             "height": 128.0,
-            "type": "Boolean Box",
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/Shooting/drumReady",
               "period": 0.06,
@@ -74,15 +162,15 @@
               "false_color": 4294198070,
               "true_icon": "None",
               "false_icon": "None"
-            }
+            },
+            "x": 384.0,
+            "y": 384.0
           },
           {
             "title": "hoodReady",
-            "x": 128.0,
-            "y": 256.0,
+            "type": "Boolean Box",
             "width": 128.0,
             "height": 128.0,
-            "type": "Boolean Box",
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/Shooting/hoodReady",
               "period": 0.06,
@@ -91,47 +179,46 @@
               "false_color": 4294198070,
               "true_icon": "None",
               "false_icon": "None"
-            }
+            },
+            "x": 512.0,
+            "y": 384.0
           },
           {
-            "title": "HUB ACTIVE?",
+            "title": "aimReady",
+            "type": "Boolean Box",
+            "width": 128.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Shooting/aimReady",
+              "period": 0.06,
+              "data_type": "boolean",
+              "true_color": 4283215696,
+              "false_color": 4294198070,
+              "true_icon": "None",
+              "false_icon": "None"
+            },
+            "x": 640.0,
+            "y": 384.0
+          },
+          {
+            "title": "Match Drive % (比赛应100)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/DashboardControls/DriveEffectivePercent",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
             "x": 768.0,
-            "y": 384.0,
-            "width": 128.0,
-            "height": 128.0,
-            "type": "Boolean Box",
-            "properties": {
-              "topic": "/SmartDashboard/Shift/Is Our Shift ",
-              "period": 0.06,
-              "data_type": "boolean",
-              "true_color": 4283215696,
-              "false_color": 4294198070,
-              "true_icon": "Checkmark",
-              "false_icon": "X"
-            }
-          },
-          {
-            "title": "AUTO WIN?",
-            "x": 896.0,
-            "y": 384.0,
-            "width": 128.0,
-            "height": 128.0,
-            "type": "Boolean Box",
-            "properties": {
-              "topic": "/SmartDashboard/Shift/Did We Win Auto",
-              "period": 0.06,
-              "data_type": "boolean",
-              "true_color": 4283215696,
-              "false_color": 4294198070,
-              "true_icon": "Checkmark",
-              "false_icon": "X"
-            }
+            "y": 384.0
           },
           {
             "title": "Field",
-            "x": 1024.0,
-            "y": 0.0,
-            "width": 896.0,
+            "x": 0.0,
+            "y": 512.0,
+            "width": 1024.0,
             "height": 512.0,
             "type": "Field",
             "properties": {
@@ -149,395 +236,403 @@
             }
           },
           {
-            "title": "Drive Speed Limit (%)",
-            "x": 0.0,
-            "y": 512.0,
+            "title": "BlockAuto Side",
+            "type": "ComboBox Chooser",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
-              "topic": "/SmartDashboard/Drive Speed Limit (%)",
+              "topic": "/SmartDashboard/BlockAuto/Side",
               "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": true
-            }
-          },
-          {
-            "title": "Effective Drive (%)",
-            "x": 0.0,
-            "y": 640.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/DriveEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Turn Speed Limit (%)",
-            "x": 256.0,
-            "y": 512.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/SmartDashboard/Turn Speed Limit (%)",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": true
-            }
-          },
-          {
-            "title": "Effective Turn (%)",
-            "x": 256.0,
-            "y": 640.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/TurnEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Flywheel Speed Limit (%)",
-            "x": 512.0,
-            "y": 512.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/SmartDashboard/Flywheel Speed Limit (%)",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": true
-            }
-          },
-          {
-            "title": "Effective Flywheel (%)",
-            "x": 512.0,
-            "y": 640.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/FlywheelEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Hood Angle (%)",
-            "x": 768.0,
-            "y": 512.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/SmartDashboard/Hood Angle (%)",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": true
-            }
-          },
-          {
-            "title": "Hood Target (deg)",
+              "sort_options": false
+            },
             "x": 1024.0,
-            "y": 512.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/HoodTargetDeg",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
+            "y": 512.0
           },
           {
-            "title": "Hood Actual Angle (%)",
-            "x": 768.0,
-            "y": 640.0,
+            "title": "BlockAuto Path1",
+            "type": "ComboBox Chooser",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
-              "topic": "/SmartDashboard/Hood Actual Angle (%)",
+              "topic": "/SmartDashboard/BlockAuto/Path1",
               "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
+              "sort_options": false
+            },
+            "x": 1280.0,
+            "y": 512.0
           },
           {
-            "title": "Hood Actual Angle (deg)",
+            "title": "BlockAuto Path2",
+            "type": "ComboBox Chooser",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/BlockAuto/Path2",
+              "period": 0.06,
+              "sort_options": false
+            },
             "x": 1024.0,
-            "y": 640.0,
+            "y": 640.0
+          },
+          {
+            "title": "BlockAuto Path3",
+            "type": "ComboBox Chooser",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
-              "topic": "/SmartDashboard/Hood Actual Angle (deg)",
+              "topic": "/SmartDashboard/BlockAuto/Path3",
+              "period": 0.06,
+              "sort_options": false
+            },
+            "x": 1280.0,
+            "y": 640.0
+          },
+          {
+            "title": "Drum Target (rot/s)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Drum Target Speed (rot/s)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": false
-            }
+            },
+            "x": 1024.0,
+            "y": 768.0
+          },
+          {
+            "title": "Drum Actual (rot/s)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Drum Actual Speed (rot/s)",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 1280.0,
+            "y": 768.0
           }
         ]
       }
     },
     {
-      "name": "demo",
+      "name": "Demo",
       "grid_layout": {
         "layouts": [],
         "containers": [
           {
-            "title": "Drive Speed Limit (%)",
+            "title": "当前模式 Active Mode",
+            "type": "Large Text Display",
+            "width": 384.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Active Robot Mode",
+              "period": 0.06,
+              "data_type": "string"
+            },
             "x": 0.0,
-            "y": 0.0,
+            "y": 0.0
+          },
+          {
+            "title": "模式选择 Robot Mode",
+            "type": "ComboBox Chooser",
+            "width": 384.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Robot Mode",
+              "period": 0.06,
+              "sort_options": false
+            },
+            "x": 384.0,
+            "y": 0.0
+          },
+          {
+            "title": "Match Time (比赛时间)",
+            "type": "Match Time",
+            "width": 384.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Match Time",
+              "period": 0.06,
+              "data_type": "double",
+              "time_display_mode": "Minutes and Seconds",
+              "red_start_time": 15,
+              "yellow_start_time": 30
+            },
+            "x": 768.0,
+            "y": 0.0
+          },
+          {
+            "title": "切换状态",
+            "type": "Text Display",
+            "width": 512.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Robot Mode Status",
+              "period": 0.06,
+              "data_type": "string",
+              "show_submit_button": false
+            },
+            "x": 1152.0,
+            "y": 0.0
+          },
+          {
+            "title": "Drive Speed Limit (%)",
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Drive Speed Limit (%)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": true
-            }
+            },
+            "x": 0.0,
+            "y": 128.0
           },
           {
             "title": "Turn Speed Limit (%)",
-            "x": 256.0,
-            "y": 0.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Turn Speed Limit (%)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": true
-            }
+            },
+            "x": 256.0,
+            "y": 128.0
           },
           {
             "title": "Flywheel Speed Limit (%)",
-            "x": 512.0,
-            "y": 0.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Flywheel Speed Limit (%)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": true
-            }
+            },
+            "x": 512.0,
+            "y": 128.0
           },
           {
             "title": "Hood Angle (%)",
-            "x": 768.0,
-            "y": 0.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Hood Angle (%)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": true
-            }
-          },
-          {
-            "title": "Effective Drive (%)",
-            "x": 0.0,
-            "y": 128.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/DriveEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Effective Turn (%)",
-            "x": 256.0,
-            "y": 128.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/TurnEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Effective Flywheel (%)",
-            "x": 512.0,
-            "y": 128.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/FlywheelEffectivePercent",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Hood Target (deg)",
+            },
             "x": 768.0,
-            "y": 128.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/AdvantageKit/RealOutputs/DashboardControls/HoodTargetDeg",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
+            "y": 128.0
           },
           {
-            "title": "Hood Actual Angle (%)",
-            "x": 768.0,
-            "y": 256.0,
+            "title": "Force Feed Timeout (s)",
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
-              "topic": "/SmartDashboard/Hood Actual Angle (%)",
+              "topic": "/SmartDashboard/Force Feed Timeout (s)",
               "period": 0.06,
               "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "Hood Actual Angle (deg)",
+              "show_submit_button": true
+            },
             "x": 1024.0,
-            "y": 256.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/SmartDashboard/Hood Actual Angle (deg)",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": false
-            }
-          },
-          {
-            "title": "LED Pattern",
-            "x": 1024.0,
-            "y": 0.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "ComboBox Chooser",
-            "properties": {
-              "topic": "/SmartDashboard/LED Pattern",
-              "period": 0.06,
-              "sort_options": false
-            }
+            "y": 128.0
           },
           {
             "title": "LED Brightness (%)",
-            "x": 1024.0,
-            "y": 128.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/Tuning/LED Brightness (%)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": true
-            }
+            },
+            "x": 1280.0,
+            "y": 128.0
+          },
+          {
+            "title": "Effective Drive (%)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/DashboardControls/DriveEffectivePercent",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 0.0,
+            "y": 256.0
+          },
+          {
+            "title": "Effective Turn (%)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/DashboardControls/TurnEffectivePercent",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 256.0,
+            "y": 256.0
+          },
+          {
+            "title": "Effective Flywheel (%)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/DashboardControls/FlywheelEffectivePercent",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 512.0,
+            "y": 256.0
+          },
+          {
+            "title": "Hood Target (deg)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/DashboardControls/HoodTargetDeg",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 768.0,
+            "y": 256.0
+          },
+          {
+            "title": "Hood Actual Angle (%)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Hood Actual Angle (%)",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 1024.0,
+            "y": 256.0
+          },
+          {
+            "title": "Hood Actual Angle (deg)",
+            "type": "Text Display",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/Hood Actual Angle (deg)",
+              "period": 0.06,
+              "data_type": "double",
+              "show_submit_button": false
+            },
+            "x": 1280.0,
+            "y": 256.0
+          },
+          {
+            "title": "LED Pattern",
+            "type": "ComboBox Chooser",
+            "width": 256.0,
+            "height": 128.0,
+            "properties": {
+              "topic": "/SmartDashboard/LED Pattern",
+              "period": 0.06,
+              "sort_options": false
+            },
+            "x": 0.0,
+            "y": 384.0
           },
           {
             "title": "LED Idle Effect",
-            "x": 1280.0,
-            "y": 0.0,
+            "type": "ComboBox Chooser",
             "width": 256.0,
             "height": 128.0,
-            "type": "ComboBox Chooser",
             "properties": {
               "topic": "/SmartDashboard/LED Idle Effect",
               "period": 0.06,
               "sort_options": false
-            }
+            },
+            "x": 256.0,
+            "y": 384.0
           },
           {
             "title": "LED Effective State",
-            "x": 1280.0,
-            "y": 256.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/LED Effective State",
               "period": 0.06,
               "data_type": "string",
               "show_submit_button": false
-            }
+            },
+            "x": 512.0,
+            "y": 384.0
           },
           {
             "title": "LED Flow Direction",
-            "x": 1280.0,
-            "y": 384.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/LED Flow Direction",
               "period": 0.06,
               "data_type": "string",
               "show_submit_button": false
-            }
+            },
+            "x": 768.0,
+            "y": 384.0
           },
           {
             "title": "LED Driver (PWM/CANdle)",
-            "x": 1280.0,
-            "y": 512.0,
-            "width": 256.0,
-            "height": 128.0,
             "type": "Text Display",
+            "width": 384.0,
+            "height": 128.0,
             "properties": {
               "topic": "/SmartDashboard/LED Driver",
               "period": 0.06,
               "data_type": "string",
               "show_submit_button": false
-            }
+            },
+            "x": 1024.0,
+            "y": 384.0
           },
           {
             "title": "Robot Action",
-            "x": 0.0,
-            "y": 256.0,
+            "type": "Large Text Display",
             "width": 384.0,
             "height": 128.0,
-            "type": "Large Text Display",
             "properties": {
               "topic": "/SmartDashboard/Robot Action",
               "period": 0.06,
               "data_type": "string"
-            }
+            },
+            "x": 0.0,
+            "y": 512.0
           },
           {
             "title": "Feed Allowed",
-            "x": 384.0,
-            "y": 256.0,
+            "type": "Boolean Box",
             "width": 128.0,
             "height": 128.0,
-            "type": "Boolean Box",
             "properties": {
               "topic": "/SmartDashboard/Feed Allowed",
               "period": 0.06,
@@ -546,63 +641,51 @@
               "false_color": 4294198070,
               "true_icon": "None",
               "false_icon": "None"
-            }
+            },
+            "x": 384.0,
+            "y": 512.0
           },
           {
             "title": "Feed Blocked Reason",
-            "x": 512.0,
-            "y": 256.0,
-            "width": 256.0,
-            "height": 128.0,
             "type": "Text Display",
+            "width": 384.0,
+            "height": 128.0,
             "properties": {
               "topic": "/SmartDashboard/Feed Blocked Reason",
               "period": 0.06,
               "data_type": "string",
               "show_submit_button": false
-            }
+            },
+            "x": 512.0,
+            "y": 512.0
           },
           {
             "title": "Drum Target (rot/s)",
-            "x": 0.0,
-            "y": 384.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Drum Target Speed (rot/s)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": false
-            }
+            },
+            "x": 896.0,
+            "y": 512.0
           },
           {
             "title": "Drum Actual (rot/s)",
-            "x": 256.0,
-            "y": 384.0,
+            "type": "Text Display",
             "width": 256.0,
             "height": 128.0,
-            "type": "Text Display",
             "properties": {
               "topic": "/SmartDashboard/Drum Actual Speed (rot/s)",
               "period": 0.06,
               "data_type": "double",
               "show_submit_button": false
-            }
-          },
-          {
-            "title": "Force Feed Timeout (s)",
-            "x": 1280.0,
-            "y": 128.0,
-            "width": 256.0,
-            "height": 128.0,
-            "type": "Text Display",
-            "properties": {
-              "topic": "/SmartDashboard/Force Feed Timeout (s)",
-              "period": 0.06,
-              "data_type": "double",
-              "show_submit_button": true
-            }
+            },
+            "x": 1152.0,
+            "y": 512.0
           }
         ]
       }

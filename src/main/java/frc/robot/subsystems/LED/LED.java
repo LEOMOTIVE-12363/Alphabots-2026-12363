@@ -210,6 +210,23 @@ public class LED extends SubsystemBase {
     double now = Logger.getTimestamp() / 1e6;
     loopsSinceBoot++;
 
+    // Match mode: the LED strip is a Demo-only feature — force every output dark and leave the
+    // operator's saved pattern/effect selections untouched so Demo restores them intact.
+    if (!DashboardControls.isDemoMode()) {
+      renderLegacyInto(buffer, LEDPattern.OFF, now, 0.0);
+      renderLegacyInto(onboardBuffer, LEDPattern.OFF, now, 0.0);
+      io.writeOnboardBuffer(onboardBuffer);
+      io.writeBuffer(buffer);
+      IdleEffect selectedEffect = effectChooser.get();
+      if (selectedEffect == null) {
+        selectedEffect = IdleEffect.SLOW_FLOW;
+      }
+      publishStatus(
+          LEDPattern.OFF, selectedEffect, 0.0, DriverStation.isDisabled(), FlowState.IDLE);
+      preview.update(LEDPattern.OFF, selectedEffect, now);
+      return;
+    }
+
     LEDPattern pattern = patternChooser.get();
     if (pattern == null) {
       pattern = LEDPattern.OFF;

@@ -45,6 +45,12 @@ public final class DashboardControls {
   static final String LED_BRIGHTNESS_KEY = "/Tuning/LED Brightness (%)";
   static final String FORCE_FEED_TIMEOUT_KEY = "/SmartDashboard/Force Feed Timeout (s)";
 
+  public static final String MODE_DEMO = "Demo";
+  public static final String MODE_MATCH = "Match";
+  static final String MODE_STORAGE_KEY = "/Settings/RobotMode";
+
+  private static volatile boolean demoMode = true;
+
   private static final LoggedNetworkNumber drivePercent =
       new LoggedNetworkNumber(DRIVE_KEY, DEFAULT_SPEED_PERCENT);
   private static final LoggedNetworkNumber turnPercent =
@@ -88,6 +94,27 @@ public final class DashboardControls {
     forceFeedTimeoutSec.set(
         sanitizeForceFeedTimeoutSec(
             saved.getDouble(FORCE_FEED_TIMEOUT_KEY, DEFAULT_FORCE_FEED_TIMEOUT_SEC)));
+    demoMode = !MODE_MATCH.equals(saved.getString(MODE_STORAGE_KEY, MODE_DEMO));
+  }
+
+  /**
+   * True when the robot runs the Demo program behavior; false when running Match program behavior.
+   */
+  public static boolean isDemoMode() {
+    return demoMode;
+  }
+
+  /** True when the robot runs the Match (competition) program behavior. */
+  public static boolean isMatchMode() {
+    return !demoMode;
+  }
+
+  /**
+   * Selects Demo vs Match program behavior. Callers are responsible for only switching while the
+   * robot is disabled; Demo-only dashboard limits are bypassed whenever Match is active.
+   */
+  public static void setDemoMode(boolean demo) {
+    demoMode = demo;
   }
 
   /**
@@ -107,6 +134,7 @@ public final class DashboardControls {
         LED_BRIGHTNESS_KEY,
         sanitizePercent(ledBrightnessPercent.get(), DEFAULT_BRIGHTNESS_PERCENT));
     file.update(FORCE_FEED_TIMEOUT_KEY, sanitizeForceFeedTimeoutSec(forceFeedTimeoutSec.get()));
+    file.updateString(MODE_STORAGE_KEY, demoMode ? MODE_DEMO : MODE_MATCH);
   }
 
   private static DashboardSettingsFile settingsFile() {
@@ -191,16 +219,19 @@ public final class DashboardControls {
 
   /** Translational scale (0-1) currently applied to the drivetrain. */
   public static double getDriveScale() {
+    if (!demoMode) return 1.0;
     return teleopScale(drivePercent);
   }
 
   /** Rotational scale (0-1) currently applied to the drivetrain. */
   public static double getTurnScale() {
+    if (!demoMode) return 1.0;
     return teleopScale(turnPercent);
   }
 
   /** Scale (0-1) currently applied to the flywheel velocity setpoint. */
   public static double getFlywheelScale() {
+    if (!demoMode) return 1.0;
     return percentToScale(flywheelPercent.get());
   }
 
@@ -232,6 +263,7 @@ public final class DashboardControls {
 
   /** Logs the effective (clamped, currently applied) values for the dashboard and log review. */
   public static void logEffectiveValues() {
+    Logger.recordOutput("DashboardControls/RobotMode", demoMode ? MODE_DEMO : MODE_MATCH);
     Logger.recordOutput("DashboardControls/DriveEffectivePercent", getDriveScale() * 100.0);
     Logger.recordOutput("DashboardControls/TurnEffectivePercent", getTurnScale() * 100.0);
     Logger.recordOutput("DashboardControls/FlywheelEffectivePercent", getFlywheelScale() * 100.0);

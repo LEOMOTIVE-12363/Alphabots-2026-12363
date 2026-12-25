@@ -10,9 +10,17 @@ package frc.robot.subsystems.drive;
 import static edu.wpi.first.units.Units.*;
 
 import com.ctre.phoenix6.BaseStatusSignal;
+import com.pathplanner.lib.auto.AutoBuilder;
+import com.pathplanner.lib.config.ModuleConfig;
+import com.pathplanner.lib.config.PIDConstants;
+import com.pathplanner.lib.config.RobotConfig;
+import com.pathplanner.lib.controllers.PPHolonomicDriveController;
+import com.pathplanner.lib.pathfinding.Pathfinding;
+import com.pathplanner.lib.util.PathPlannerLogging;
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
@@ -22,17 +30,27 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.math.system.plant.DCMotor;
+import edu.wpi.first.units.Units;
 import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
 import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
+import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
+import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.robot.Constants;
 import frc.robot.Constants.Mode;
+import frc.robot.FieldLayout;
+import frc.robot.commands.match.FerryCommand.FerryConstants;
 import frc.robot.generated.TunerConstants;
 import frc.robot.simulation.MapleSimArena;
 import frc.robot.util.DashboardControls;
+import frc.robot.util.LocalADStarAK;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.locks.Lock;
@@ -54,11 +72,30 @@ public class Drive extends SubsystemBase {
               Math.hypot(TunerConstants.BackLeft.LocationX, TunerConstants.BackLeft.LocationY),
               Math.hypot(TunerConstants.BackRight.LocationX, TunerConstants.BackRight.LocationY)));
 
+  // PathPlanner config constants
+  private static final double ROBOT_MASS_KG = 74.088;
+  private static final double ROBOT_MOI = 6.883;
+  private static final double WHEEL_COF = 1.2;
+  private static final RobotConfig PP_CONFIG =
+      new RobotConfig(
+          ROBOT_MASS_KG,
+          ROBOT_MOI,
+          new ModuleConfig(
+              TunerConstants.FrontLeft.WheelRadius,
+              TunerConstants.kSpeedAt12Volts.in(MetersPerSecond),
+              WHEEL_COF,
+              DCMotor.getKrakenX60Foc(1)
+                  .withReduction(TunerConstants.FrontLeft.DriveMotorGearRatio),
+              TunerConstants.FrontLeft.SlipCurrent,
+              1),
+          getModuleTranslations());
+
   static final Lock odometryLock = new ReentrantLock();
   private final GyroIO gyroIO;
   private final GyroIOInputsAutoLogged gyroInputs = new GyroIOInputsAutoLogged();
   private final Module[] modules = new Module[4]; // FL, FR, BL, BR
   private final BaseStatusSignal[] statusSignals;
+  private final SysIdRoutine sysId;
   private final Alert gyroDisconnectedAlert =
       new Alert("Disconnected gyro, using kinematics as fallback.", AlertType.kError);
 
@@ -106,6 +143,41 @@ public class Drive extends SubsystemBase {
     PhoenixOdometryThread.getInstance().start();
 
     SmartDashboard.putData("Field", dashboardField);
+
+    // Configure AutoBuilder for PathPlanner
+    AutoBuilder.configure(
+        this::getPose,
+        this::setPose,
+        this::getChassisSpeeds,
+        (speeds) -> this.runVelocity(speeds),
+        new PPHolonomicDriveController(
+            // Translation was oscillating around the trajectory at kP=5.0. Lower proportional
+            // correction plus light derivative damping produces a smoother response without
+            // adding integral windup. Rotation already tracks closely, so leave it unchanged.
+            new PIDConstants(10, 0.0, 0.2), new PIDConstants(5.0, 0.0, 0.0)),
+        PP_CONFIG,
+        () -> DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red,
+        this);
+    Pathfinding.setPathfinder(new LocalADStarAK());
+    PathPlannerLogging.setLogActivePathCallback(
+        (activePath) -> {
+          Logger.recordOutput("Odometry/Trajectory", activePath.toArray(new Pose2d[0]));
+        });
+    PathPlannerLogging.setLogTargetPoseCallback(
+        (targetPose) -> {
+          Logger.recordOutput("Odometry/TrajectorySetpoint", targetPose);
+        });
+
+    // Configure SysId
+    sysId =
+        new SysIdRoutine(
+            new SysIdRoutine.Config(
+                null,
+                null,
+                null,
+                (state) -> Logger.recordOutput("Drive/SysIdState", state.toString())),
+            new SysIdRoutine.Mechanism(
+                (voltage) -> runCharacterization(voltage.in(Volts)), null, this));
   }
 
   @Override
@@ -131,8 +203,6 @@ public class Drive extends SubsystemBase {
       for (var module : modules) {
         module.stop();
       }
-      // The alignment gate must not keep pre-disable state across the disable: a re-enabled
-      // held stick has to be judged against the CURRENT (rested) robot, not the mid-drive past.
       startupAlignGate.reset();
     }
 
@@ -150,12 +220,52 @@ public class Drive extends SubsystemBase {
     // Update gyro alert
     gyroDisconnectedAlert.set(!gyroInputs.connected && Constants.currentMode != Mode.SIM);
 
+    Logger.recordOutput(
+        "Odometry/DistanceToHub",
+        getPose().getTranslation().getDistance(new Translation2d(11.9, 4.035)));
+
+    Logger.recordOutput("Odometry/DistanceToFerryTarget", calculateFerryTargetDistance());
+
     // Field2d/NetworkTables serialization showed 20-40 ms spikes in the RIO trace. A 10 Hz field
     // display is visually smooth while leaving the 50 Hz control and AdvantageKit data untouched.
     if (++dashboardPublishCounter >= 5) {
       dashboardPublishCounter = 0;
       dashboardField.setRobotPose(getPose());
     }
+  }
+
+  private double calculateFerryTargetDistance() {
+    Pose2d pose = getPose();
+    boolean isRed =
+        DriverStation.getAlliance().isPresent()
+            && DriverStation.getAlliance().get() == Alliance.Red;
+
+    if (FieldLayout.isPoseWithinAllianceZone(isRed, pose)) return 0.0;
+
+    Translation2d target;
+    if (FieldLayout.isPoseOnLeftSide(isRed, pose.getMeasureY())) {
+      if (FieldLayout.distanceFromAllianceWall(pose.getMeasureX(), isRed)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueLeftFerry, isRed);
+      } else if (FieldLayout.distanceFromAllianceWall(pose.getMeasureX(), isRed)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueLeftFarAllianceFerry, isRed);
+      } else {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueLeftNeutralFerry, isRed);
+      }
+    } else {
+      if (FieldLayout.distanceFromAllianceWall(pose.getMeasureX(), isRed)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(13)))) {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueRightFerry, isRed);
+      } else if (FieldLayout.distanceFromAllianceWall(pose.getMeasureX(), isRed)
+          .lte(FieldLayout.FIELD_LENGTH.minus(Units.Feet.of(6.5)))) {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueRightFarAllianceFerry, isRed);
+      } else {
+        target = FieldLayout.handleAllianceFlip(FerryConstants.kBlueRightNeutralFerry, isRed);
+      }
+    }
+    Logger.recordOutput("Odometry/TargetPose", new Pose2d(target, Rotation2d.k180deg));
+    return pose.getTranslation().getDistance(target);
   }
 
   /**
@@ -168,14 +278,11 @@ public class Drive extends SubsystemBase {
   }
 
   /**
-   * Runs the drive at the desired velocity.
-   *
-   * @param speeds Speeds in meters/sec
-   * @param allowStartupAlign false while the caller commands manual rotation (or otherwise must not
-   *     be delayed by the startup steer-alignment gate)
+   * Runs the drive at the desired velocity. Dashboard drive/turn limits apply only in Demo mode;
+   * the startup steer-alignment gate also runs only in Demo mode so Match driving stays identical
+   * to the main competition code.
    */
   public void runVelocity(ChassisSpeeds speeds, boolean allowStartupAlign) {
-    // Apply the dashboard Drive/Turn speed limits (no-op in autonomous)
     speeds = DashboardControls.applyDriveLimits(speeds);
 
     // Calculate module setpoints
@@ -183,15 +290,7 @@ public class Drive extends SubsystemBase {
     SwerveModuleState[] setpointStates = kinematics.toSwerveModuleStates(discreteSpeeds);
     SwerveDriveKinematics.desaturateWheelSpeeds(setpointStates, TunerConstants.kSpeedAt12Volts);
 
-    // Startup steer alignment: a TRANSLATION command that begins from measured rest (and is not
-    // flagged manual rotation) holds the module drive output at zero until every steer angle
-    // reaches its (optimize-aware) setpoint, so a full-speed start cannot drive the chassis
-    // while the wheels still point somewhere else. Rotation-only commands never arm, a
-    // translation edge while still rolling never re-arms (direction changes at speed keep the
-    // ordinary cosine-scaled steering), and the hold is bounded by
-    // StartupAlignGate.ALIGN_TIMEOUT_SEC. A zero-speed command targets each module's last
-    // COMMANDED heading (the WPILib kinematics cache) at zero drive speed, so wheels already
-    // there simply hold their direction while parked.
+    boolean gateAllowed = allowStartupAlign && DashboardControls.isDemoMode();
     boolean translationCommanded =
         Math.abs(discreteSpeeds.vxMetersPerSecond) > 1e-6
             || Math.abs(discreteSpeeds.vyMetersPerSecond) > 1e-6;
@@ -213,7 +312,7 @@ public class Drive extends SubsystemBase {
         startupAlignGate.shouldHoldDrive(
             Logger.getTimestamp() * 1e-6,
             translationCommanded,
-            allowStartupAlign,
+            gateAllowed,
             measuredAtRest,
             allSteerAnglesAligned);
     Logger.recordOutput("Drive/StartupAlignHold", holdStartupDrive);
@@ -234,6 +333,13 @@ public class Drive extends SubsystemBase {
 
     // Log optimized setpoints (runSetpoint mutates each state)
     Logger.recordOutput("SwerveStates/SetpointsOptimized", setpointStates);
+  }
+
+  /** Runs the drive in a straight line with the specified drive output. */
+  public void runCharacterization(double output) {
+    for (int i = 0; i < 4; i++) {
+      modules[i].runCharacterization(output);
+    }
   }
 
   /** Stops the drive. */
@@ -279,6 +385,18 @@ public class Drive extends SubsystemBase {
     stop();
   }
 
+  /** Returns a command to run a quasistatic test in the specified direction. */
+  public Command sysIdQuasistatic(SysIdRoutine.Direction direction) {
+    return run(() -> runCharacterization(0.0))
+        .withTimeout(1.0)
+        .andThen(sysId.quasistatic(direction));
+  }
+
+  /** Returns a command to run a dynamic test in the specified direction. */
+  public Command sysIdDynamic(SysIdRoutine.Direction direction) {
+    return run(() -> runCharacterization(0.0)).withTimeout(1.0).andThen(sysId.dynamic(direction));
+  }
+
   /** Returns the module states (turn angles and drive velocities) for all of the modules. */
   @AutoLogOutput(key = "SwerveStates/Measured")
   private SwerveModuleState[] getModuleStates() {
@@ -302,6 +420,24 @@ public class Drive extends SubsystemBase {
   @AutoLogOutput(key = "SwerveChassisSpeeds/Measured")
   public ChassisSpeeds getChassisSpeeds() {
     return kinematics.toChassisSpeeds(getModuleStates());
+  }
+
+  /** Returns the position of each module in radians. */
+  public double[] getWheelRadiusCharacterizationPositions() {
+    double[] values = new double[4];
+    for (int i = 0; i < 4; i++) {
+      values[i] = modules[i].getWheelRadiusCharacterizationPosition();
+    }
+    return values;
+  }
+
+  /** Returns the average velocity of the modules in rotations/sec (Phoenix native units). */
+  public double getFFCharacterizationVelocity() {
+    double output = 0.0;
+    for (int i = 0; i < 4; i++) {
+      output += modules[i].getFFCharacterizationVelocity() / 4.0;
+    }
+    return output;
   }
 
   /** Returns the current odometry pose. */
@@ -368,6 +504,15 @@ public class Drive extends SubsystemBase {
   public void setPoseFromSimulation(Pose2d pose) {
     rawGyroRotation = pose.getRotation();
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
+  }
+
+  /** Adds a new timestamped vision measurement. */
+  public void addVisionMeasurement(
+      Pose2d visionRobotPoseMeters,
+      double timestampSeconds,
+      Matrix<N3, N1> visionMeasurementStdDevs) {
+    poseEstimator.addVisionMeasurement(
+        visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
   }
 
   /** Returns the maximum linear speed in meters per sec. */
