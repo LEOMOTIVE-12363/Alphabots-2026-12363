@@ -1,24 +1,34 @@
 package frc.robot.subsystems.LED;
 
+import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.AddressableLEDBuffer;
 import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj.util.Color;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
+import frc.robot.subsystems.Drum.Drum;
+import frc.robot.subsystems.Hood.Hood;
+import frc.robot.subsystems.drive.Drive;
 import frc.robot.util.BallFlowTracker;
 import frc.robot.util.BallFlowTracker.FlowState;
 import frc.robot.util.DashboardControls;
+import frc.robot.util.MatchShotReadiness;
 import java.util.function.Function;
 import org.littletonrobotics.junction.Logger;
 import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
 
 /**
- * Addressable LED strip. The Elastic "LED Pattern" chooser picks between the five legacy effects
- * and the five Day of the Dead themes; theme patterns render the theme gradient with the
- * independently chosen "LED Idle Effect". The selected style is independent of enable state and
- * mechanism activity. Global brightness comes from the "/Tuning/LED Brightness (%)" input. Pattern,
- * idle effect, and brightness are power-cycle persistent like the other Elastic settings.
+ * Addressable LED strip. In Demo mode, the Elastic "LED Pattern" chooser picks between the five
+ * legacy effects and the five Day of the Dead themes; theme patterns render the theme gradient with
+ * the independently chosen "LED Idle Effect". The selected style is independent of enable state and
+ * mechanism activity. In Match mode, the strip and the CANdle onboard LEDs render solid green when
+ * a HUB shot is ready ({@link MatchShotReadiness}) and solid red otherwise, leaving the saved Demo
+ * pattern/effect selections untouched so switching back to Demo restores them. Global brightness
+ * comes from the "/Tuning/LED Brightness (%)" input. Pattern, idle effect, and brightness are
+ * power-cycle persistent like the other Elastic settings.
  *
  * <p>All timing derives from the AdvantageKit log timestamp so replays reproduce the exact output;
  * in replay mode nothing is written to NetworkTables or the settings file.
@@ -210,20 +220,10 @@ public class LED extends SubsystemBase {
     double now = Logger.getTimestamp() / 1e6;
     loopsSinceBoot++;
 
-    // Match mode: the LED strip is a Demo-only feature — force every output dark and leave the
-    // operator's saved pattern/effect selections untouched so Demo restores them intact.
+    // Match mode: solid green/red shot-readiness indicator on the strip and onboard LEDs; the
+    // saved Demo pattern/effect selections stay untouched so Demo restores them intact.
     if (!DashboardControls.isDemoMode()) {
-      renderLegacyInto(buffer, LEDPattern.OFF, now, 0.0);
-      renderLegacyInto(onboardBuffer, LEDPattern.OFF, now, 0.0);
-      io.writeOnboardBuffer(onboardBuffer);
-      io.writeBuffer(buffer);
-      IdleEffect selectedEffect = effectChooser.get();
-      if (selectedEffect == null) {
-        selectedEffect = IdleEffect.SLOW_FLOW;
-      }
-      publishStatus(
-          LEDPattern.OFF, selectedEffect, 0.0, DriverStation.isDisabled(), FlowState.IDLE);
-      preview.update(LEDPattern.OFF, selectedEffect, now);
+      renderMatchShotMode(now);
       return;
     }
 
@@ -258,6 +258,98 @@ public class LED extends SubsystemBase {
 
     publishStatus(pattern, effect, brightnessPercent, disabled, flowTarget);
     preview.update(pattern, effect, now);
+  }
+
+  /** Renders the Match-mode shot-readiness indicator (green = ready, red = blocked). */
+  private void renderMatchShotMode(double now) {
+    MatchShotReadiness.Evaluation evaluation = evaluateMatchShot();
+    boolean canShoot = evaluation.canShoot();
+    double brightnessPercent = DashboardControls.getLedBrightnessPercent();
+    Color color =
+        canShoot ? LEDConstants.MATCH_SHOT_READY_COLOR : LEDConstants.MATCH_SHOT_BLOCKED_COLOR;
+
+    renderSolidInto(buffer, color, brightnessPercent);
+    renderSolidInto(onboardBuffer, color, brightnessPercent);
+    io.writeOnboardBuffer(onboardBuffer);
+    io.writeBuffer(buffer);
+
+    IdleEffect selectedEffect = effectChooser.get();
+    if (selectedEffect == null) {
+      selectedEffect = IdleEffect.SLOW_FLOW;
+    }
+    preview.update(LEDPattern.OFF, selectedEffect, now);
+    publishMatchStatus(canShoot, evaluation, brightnessPercent, selectedEffect);
+  }
+
+  private MatchShotReadiness.Evaluation evaluateMatchShot() {
+    Drive drive = Drive.mInstance;
+    Pose2d pose = drive != null ? drive.getPose() : null;
+    ChassisSpeeds speeds = drive != null ? drive.getChassisSpeeds() : null;
+    double linearSpeedMps =
+        speeds != null
+            ? Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond)
+            : Double.POSITIVE_INFINITY;
+    boolean isRedAlliance =
+        DriverStation.getAlliance().isPresent()
+            && DriverStation.getAlliance().get() == Alliance.Red;
+    return MatchShotReadiness.evaluate(
+        DriverStation.isEnabled(),
+        isRedAlliance,
+        pose,
+        linearSpeedMps,
+        Drum.mInstance.getVelocityRotPerSec(),
+        Hood.mInstance.getPositionRot());
+  }
+
+  /** Fills a buffer with one solid logical RGB color, scaled once by global brightness. */
+  static void renderSolidInto(AddressableLEDBuffer target, Color color, double brightnessPercent) {
+    double scale = brightnessScale(brightnessPercent);
+    int r = IdleEffects.to255(color.red * scale);
+    int g = IdleEffects.to255(color.green * scale);
+    int b = IdleEffects.to255(color.blue * scale);
+    for (int i = 0; i < target.getLength(); i++) {
+      target.setRGB(i, r, g, b);
+    }
+  }
+
+  private void publishMatchStatus(
+      boolean canShoot,
+      MatchShotReadiness.Evaluation evaluation,
+      double brightnessPercent,
+      IdleEffect selectedEffect) {
+    String effectiveState = brightnessPercent <= 0.0 ? "Off" : (canShoot ? "Green" : "Red");
+    FlowState flowTarget =
+        DriverStation.isDisabled() ? FlowState.IDLE : BallFlowTracker.effectiveState();
+
+    if (!Logger.hasReplaySource()) {
+      SmartDashboard.putString("LED Effective State", effectiveState);
+      SmartDashboard.putBoolean("LED Shot Ready", canShoot);
+      SmartDashboard.putString("LED Shot Blocked Reason", evaluation.blockReason());
+      SmartDashboard.putString(
+          "LED Driver",
+          hardwareLabel(
+              LEDConstants.HARDWARE,
+              LEDConstants.PWM_PORT,
+              LEDConstants.CANDLE_CAN_ID,
+              LEDConstants.CANDLE_CAN_BUS));
+    }
+
+    Logger.recordOutput("LED/Pattern", "MatchShot");
+    Logger.recordOutput("LED/Theme", "");
+    Logger.recordOutput("LED/IdleEffect", selectedEffect.toString());
+    Logger.recordOutput("LED/FlowState", flowTarget.toString());
+    Logger.recordOutput("LED/BrightnessPercent", brightnessPercent);
+    Logger.recordOutput("LED/SectionLayout", layout.describe());
+    Logger.recordOutput("LED/EffectiveState", effectiveState);
+    Logger.recordOutput("LED/MatchShotReady", canShoot);
+    Logger.recordOutput("LED/MatchShotBlockReason", evaluation.blockReason());
+    Logger.recordOutput("LED/MatchInAllianceZone", evaluation.inAllianceZone());
+    Logger.recordOutput("LED/MatchDistanceToHubMeters", evaluation.distanceToHubMeters());
+    Logger.recordOutput("LED/MatchTargetDrumRotps", evaluation.targetDrumRotps());
+    Logger.recordOutput("LED/MatchFlywheelReady", evaluation.flywheelReady());
+    Logger.recordOutput("LED/MatchHoodReady", evaluation.hoodReady());
+    Logger.recordOutput("LED/MatchAimReady", evaluation.aimReady());
+    Logger.recordOutput("LED/MatchChassisStopped", evaluation.chassisStopped());
   }
 
   /**

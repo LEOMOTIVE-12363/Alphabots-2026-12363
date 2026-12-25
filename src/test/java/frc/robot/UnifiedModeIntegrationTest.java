@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.AllianceStationID;
@@ -22,7 +23,9 @@ import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import frc.lib.rebuilt.ShiftUtil;
 import frc.robot.simulation.MapleSimArena;
 import frc.robot.subsystems.Drum.Drum;
+import frc.robot.subsystems.Feeder.Feeder;
 import frc.robot.subsystems.Hood.Hood;
+import frc.robot.subsystems.Indexer.Indexer;
 import frc.robot.subsystems.IntakeDeploy.IntakeDeploy;
 import frc.robot.subsystems.IntakeRoller.IntakeRoller;
 import frc.robot.subsystems.LED.LED;
@@ -32,6 +35,7 @@ import frc.robot.subsystems.vision.Vision;
 import frc.robot.util.BallFlowTracker;
 import frc.robot.util.DashboardControls;
 import frc.robot.util.DashboardControlsTestUtil;
+import frc.robot.util.MatchShotReadiness;
 import frc.robot.util.OperatorStatus;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
@@ -61,6 +65,7 @@ class UnifiedModeIntegrationTest {
   private static final int BUTTON_BACK = 7;
   private static final int BUTTON_START = 8;
   private static final int AXIS_LEFT_TRIGGER = 2;
+  private static final int AXIS_RIGHT_TRIGGER = 3;
 
   private static final CommandScheduler SCHEDULER = CommandScheduler.getInstance();
   private static final NetworkTableInstance NT = NetworkTableInstance.getDefault();
@@ -223,6 +228,16 @@ class UnifiedModeIntegrationTest {
     settle(3);
   }
 
+  private static void pressRightTrigger() {
+    DriverStationSim.setJoystickAxis(PORT, AXIS_RIGHT_TRIGGER, 1.0);
+    settle(3);
+  }
+
+  private static void releaseRightTrigger() {
+    DriverStationSim.setJoystickAxis(PORT, AXIS_RIGHT_TRIGGER, 0.0);
+    settle(4);
+  }
+
   private static void writeModeSelectedRaw(String mode) {
     NT.getEntry(RobotContainer.MODE_CHOOSER_TOPIC + "/selected").setString(mode);
     SmartDashboard.updateValues();
@@ -329,7 +344,7 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void ledRendersOnlyInDemoAndIsDarkInMatchWithoutLosingSavedTheme() {
+  void ledShowsMatchRedWhenBlockedAndRestoresSavedThemeInDemo() {
     String savedTheme = LEDPattern.MARIGOLD_BRIDGE.getDashboardName();
     selectLedPattern(savedTheme);
     settle(6);
@@ -338,14 +353,73 @@ class UnifiedModeIntegrationTest {
 
     selectModeDisabled(DashboardControls.MODE_MATCH);
     settle(4);
-    assertFalse(anyPixelLit(), "Match mode must turn all LED pixels dark");
-    assertEquals("Off", SmartDashboard.getString("LED Effective State", ""));
+    assertTrue(allPixelsAre(255, 0, 0), "Match mode while disabled must show solid red");
+    assertTrue(allOnboardPixelsAre(255, 0, 0), "CANdle onboard LEDs must show solid red too");
+    assertEquals("Red", SmartDashboard.getString("LED Effective State", ""));
+    assertEquals(
+        MatchShotReadiness.REASON_DISABLED,
+        SmartDashboard.getString("LED Shot Blocked Reason", ""));
 
     // Saved theme selection was not overwritten, so Demo restores it on switch back.
     assertEquals(savedTheme, NT.getEntry(LED.PATTERN_SETTING_KEY + "/selected").getString(""));
     selectModeDisabled(DashboardControls.MODE_DEMO);
     settle(4);
     assertTrue(anyPixelLit(), "Demo mode should restore LED lighting after returning from Match");
+    assertFalse(allPixelsAre(255, 0, 0), "Demo theme render should replace Match red");
+  }
+
+  @Test
+  void ledMatchGreenRequiresFlywheelAtSpeedAndValidFieldPosition() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double distance = 3.05;
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    double targetDrum = MatchShotReadiness.drumTargetRotps(distance);
+    double targetHood = MatchShotReadiness.hoodTargetRot(distance);
+
+    // Valid Blue shot position in own ALLIANCE ZONE aimed at the HUB, chassis settled.
+    Drive.mInstance.setPose(new Pose2d(hubX - distance, hubY, Rotation2d.kZero));
+    settle(15);
+    Drum.mInstance.setVelocityRotPerSec(targetDrum);
+    Hood.mInstance.setPositionRot(targetHood);
+    Drum.mInstance.periodic();
+    Hood.mInstance.periodic();
+    LED.mInstance.periodic();
+
+    assertTrue(
+        allPixelsAre(0, 255, 0),
+        "in-position shot with flywheel at speed should be green (reason="
+            + SmartDashboard.getString("LED Shot Blocked Reason", "")
+            + ")");
+    assertTrue(allOnboardPixelsAre(0, 255, 0), "CANdle onboard LEDs must be green when ready");
+    assertEquals("Green", SmartDashboard.getString("LED Effective State", ""));
+    assertTrue(SmartDashboard.getBoolean("LED Shot Ready", false));
+
+    // Flywheel drops below target -> red.
+    Drum.mInstance.setVelocityRotPerSec(targetDrum * 0.5);
+    Drum.mInstance.periodic();
+    LED.mInstance.periodic();
+    assertTrue(allPixelsAre(255, 0, 0), "flywheel below target speed must turn strip red");
+    assertEquals(
+        MatchShotReadiness.REASON_FLYWHEEL_NOT_AT_SPEED,
+        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+
+    // Flywheel back at target, but robot is on the neutral-zone side of the HUB (behind the net).
+    Drum.mInstance.setVelocityRotPerSec(targetDrum);
+    Drive.mInstance.setPose(new Pose2d(hubX + distance, hubY, Rotation2d.k180deg));
+    Drum.mInstance.periodic();
+    Hood.mInstance.periodic();
+    LED.mInstance.periodic();
+    assertTrue(allPixelsAre(255, 0, 0), "behind the HUB net must be red even at full speed");
+    assertTrue(allOnboardPixelsAre(255, 0, 0), "CANdle onboard LEDs must also turn red");
+    assertEquals(
+        MatchShotReadiness.REASON_OUTSIDE_ALLIANCE_ZONE,
+        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+
+    SCHEDULER.cancelAll();
   }
 
   @Test
@@ -427,13 +501,58 @@ class UnifiedModeIntegrationTest {
     DriverStationSim.setJoystickAxis(PORT, AXIS_LEFT_TRIGGER, 0.0);
     settle(5);
 
-    // Match RB (in alliance area -> Match Shooting) interrupts default drive.
+    // Match RB is unbound: does not start shooting or interrupt default drive.
     press(BUTTON_RB);
-    Command matchDriveCmd = SCHEDULER.requiring(Drive.mInstance);
-    assertNotNull(matchDriveCmd);
-    assertNotSame(Drive.mInstance.getDefaultCommand(), matchDriveCmd);
-    assertTrue(matchDriveCmd.getRequirements().contains(Drive.mInstance));
+    assertSame(Drive.mInstance.getDefaultCommand(), SCHEDULER.requiring(Drive.mInstance));
+    assertNull(SCHEDULER.requiring(Drum.mInstance), "Match RB must not start shooting");
     release(BUTTON_RB);
+  }
+
+  @Test
+  void rightTriggerEjectsInDemoAndAutoAimShootsInMatch() {
+    // Demo: RT reverses Indexer + Feeder at -3V without scheduling a shooting command.
+    pressRightTrigger();
+    assertEquals(-3.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
+    assertEquals(-3.0, Feeder.mInstance.getVoltageSetpoint(), EPS);
+    assertNull(SCHEDULER.requiring(Drum.mInstance), "Demo RT reverse must not start shooting");
+    releaseRightTrigger();
+    assertEquals(0.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
+    assertEquals(0.0, Feeder.mInstance.getVoltageSetpoint(), EPS);
+
+    // Match: RT on the Blue HUB alliance side runs auto-aim Shooting via shootOrFerry defer.
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+    settle(6);
+
+    pressRightTrigger();
+    Command matchShootCmd = SCHEDULER.requiring(Drum.mInstance);
+    assertNotNull(matchShootCmd, "Match RT in alliance area should schedule shooting");
+    assertSame(matchShootCmd, SCHEDULER.requiring(Drive.mInstance));
+    assertSame(matchShootCmd, SCHEDULER.requiring(Indexer.mInstance));
+    assertSame(matchShootCmd, SCHEDULER.requiring(Feeder.mInstance));
+    assertNotSame(Drive.mInstance.getDefaultCommand(), matchShootCmd);
+    assertEquals(0.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
+    assertEquals(0.0, Feeder.mInstance.getVoltageSetpoint(), EPS);
+
+    releaseRightTrigger();
+    assertSame(Drive.mInstance.getDefaultCommand(), SCHEDULER.requiring(Drive.mInstance));
+    assertEquals(0.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
+    assertEquals(0.0, Feeder.mInstance.getVoltageSetpoint(), EPS);
+
+    // Match: RT outside the HUB alliance side runs Ferry auto-aim rather than reverse eject.
+    Drive.mInstance.setPose(new Pose2d(6.0, 4.0, Rotation2d.kZero));
+    settle(3);
+    pressRightTrigger();
+    Command ferryCmd = SCHEDULER.requiring(Drum.mInstance);
+    assertNotNull(ferryCmd, "Match RT outside HUB alliance area should schedule Ferry");
+    assertSame(ferryCmd, SCHEDULER.requiring(Drive.mInstance));
+    assertNotSame(Drive.mInstance.getDefaultCommand(), ferryCmd);
+    assertEquals(0.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
+    releaseRightTrigger();
+    assertSame(Drive.mInstance.getDefaultCommand(), SCHEDULER.requiring(Drive.mInstance));
+    assertEquals(0.0, Indexer.mInstance.getVoltageSetpoint(), EPS);
   }
 
   @Test
@@ -512,19 +631,43 @@ class UnifiedModeIntegrationTest {
     assertTrue(NT.getEntry("/SmartDashboard/Match Phase").getString("").length() > 0);
   }
 
-  private static boolean anyPixelLit() {
+  private static AddressableLEDBuffer ledBuffer(String fieldName) {
     try {
-      Field field = LED.class.getDeclaredField("buffer");
+      Field field = LED.class.getDeclaredField(fieldName);
       field.setAccessible(true);
-      AddressableLEDBuffer buffer = (AddressableLEDBuffer) field.get(LED.mInstance);
-      for (int i = 0; i < buffer.getLength(); i++) {
-        if (buffer.getRed(i) != 0 || buffer.getGreen(i) != 0 || buffer.getBlue(i) != 0) {
-          return true;
-        }
-      }
-      return false;
+      return (AddressableLEDBuffer) field.get(LED.mInstance);
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  private static boolean allPixelsAre(int r, int g, int b) {
+    AddressableLEDBuffer buffer = ledBuffer("buffer");
+    for (int i = 0; i < buffer.getLength(); i++) {
+      if (buffer.getRed(i) != r || buffer.getGreen(i) != g || buffer.getBlue(i) != b) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean allOnboardPixelsAre(int r, int g, int b) {
+    AddressableLEDBuffer buffer = ledBuffer("onboardBuffer");
+    for (int i = 0; i < buffer.getLength(); i++) {
+      if (buffer.getRed(i) != r || buffer.getGreen(i) != g || buffer.getBlue(i) != b) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean anyPixelLit() {
+    AddressableLEDBuffer buffer = ledBuffer("buffer");
+    for (int i = 0; i < buffer.getLength(); i++) {
+      if (buffer.getRed(i) != 0 || buffer.getGreen(i) != 0 || buffer.getBlue(i) != 0) {
+        return true;
+      }
+    }
+    return false;
   }
 }

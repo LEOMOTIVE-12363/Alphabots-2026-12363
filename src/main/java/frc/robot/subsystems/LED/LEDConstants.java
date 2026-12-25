@@ -1,5 +1,7 @@
 package frc.robot.subsystems.LED;
 
+import edu.wpi.first.wpilibj.util.Color;
+
 /**
  * Constants for the LED strip subsystem — the single tuning surface for the Day of the Dead themes,
  * idle effects, and the strip hardware selection. All animation numbers are preview proposals from
@@ -113,6 +115,14 @@ public final class LEDConstants {
   public static final int CHASE_TAIL_PIXELS = 6;
   public static final double BREATHE_PERIOD_SEC = 2.0;
   public static final double RAINBOW_FULL_CYCLE_SEC = 3.0;
+
+  // ---- Match shot-readiness indication (LEDConstants.HARDWARE = CANDLE or PWM) ----------------
+
+  /** Solid logical RGB on the whole strip and CANdle onboard LEDs when a HUB shot is ready. */
+  public static final Color MATCH_SHOT_READY_COLOR = new Color(0, 255, 0);
+
+  /** Solid logical RGB when any Match shot-readiness gate is unmet (including while Disabled). */
+  public static final Color MATCH_SHOT_BLOCKED_COLOR = new Color(255, 0, 0);
 
   // Theme switching (operator action): RGB crossfade between the old and new gradient.
   public static final double THEME_TRANSITION_SEC = 0.6;

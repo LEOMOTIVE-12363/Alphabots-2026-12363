@@ -54,9 +54,10 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  * button layout so the driver uses the same controls in both programs:
  *
  * <ul>
- *   <li>RB: Demo shooting (Elastic limits) in Demo; Match shoot/ferry auto-aim in Match
+ *   <li>RB: Demo shooting (Elastic limits) in Demo; unbound in Match
  *   <li>A: Energy-save shooting (mode-appropriate implementation)
- *   <li>LT (hold): Intake; RT / LB: reverse eject; X (hold): Manual (mode-appropriate)
+ *   <li>LT (hold): Intake; RT (hold): Match shoot/ferry auto-aim, Demo reverse eject; LB (hold):
+ *       reverse eject; X (hold): Manual (mode-appropriate)
  *   <li>Y: Hood + intake-outward homing; D-pad Left: intake-inward homing; B: heading reset (works
  *       while disabled)
  *   <li>D-pad Up/Down: Demo flywheel limit +-5% in Demo; Match kSpeed +-0.01 in Match
@@ -64,9 +65,11 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  *       sim-only field reset)
  * </ul>
  *
- * <p>Demo-only effects (LED strip output, dashboard Drive/Turn/Flywheel speed limits, Elastic Hood
- * Angle %) apply ONLY in Demo mode. Vision AprilTag localization and autonomous routines run ONLY
- * in Match mode. Mode switches from Elastic are honored only while the robot is Disabled.
+ * <p>Demo-only effects (LED theme/legacy patterns, dashboard Drive/Turn/Flywheel speed limits,
+ * Elastic Hood Angle %) apply ONLY in Demo mode. In Match mode the LED strip and CANdle onboard
+ * LEDs instead show solid green/red HUB-shot readiness ({@link frc.robot.util.MatchShotReadiness}).
+ * Vision AprilTag localization and autonomous routines run ONLY in Match mode. Mode switches from
+ * Elastic are honored only while the robot is Disabled.
  */
 public class RobotContainer {
   /** Single Xbox controller slot used by both Demo and Match modes (drag pad to DS slot 1). */
@@ -285,10 +288,12 @@ public class RobotContainer {
         .povLeft()
         .onTrue(new IntakeDeployZeroCommand(IntakeDeployZeroCommand.Direction.INWARD));
 
-    // Reverse eject: press requires Enabled (never starts while disabled); release and disable
-    // always clear the outputs so a held button cannot latch reverse across disable.
+    // Reverse eject on RT in Demo only: press requires Enabled (never starts while disabled);
+    // release and disable always clear the outputs so a held button cannot latch reverse across
+    // disable or a mode switch. In Match, RT runs auto-aim shooting instead.
     controller
         .rightTrigger()
+        .and(this::isDemoMode)
         .onTrue(
             new InstantCommand(
                 () -> {
@@ -325,12 +330,12 @@ public class RobotContainer {
                     })
                 .ignoringDisable(true));
 
-    // ---- Shooting: RB and A use main positions, mode-specific implementations ----
+    // ---- Shooting: Match RT, Demo RB, and A use mode-specific implementations ----
+    controller.rightTrigger().and(this::isMatchMode).whileTrue(shootOrFerryCommand());
     controller
         .rightBumper()
         .and(this::isDemoMode)
         .whileTrue(new frc.robot.commands.ShootingCommand.Shooting(false));
-    controller.rightBumper().and(this::isMatchMode).whileTrue(shootOrFerryCommand());
 
     controller
         .a()
@@ -421,7 +426,7 @@ public class RobotContainer {
     return FieldLayout.isPoseInAllianceArea(isRed, drive.getPose());
   }
 
-  /** Match RB: Alliance side of the HUB -> auto-aim Shooting; neutral side -> Ferry. */
+  /** Match RT: Alliance side of the HUB -> auto-aim Shooting; neutral side -> Ferry. */
   private Command shootOrFerryCommand() {
     return Commands.defer(
         () ->

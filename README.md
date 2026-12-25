@@ -17,7 +17,7 @@
 | 模式 | Elastic `Robot Mode` 选项 | 行为 |
 |---|---|---|
 | **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；不启用视觉里程计融合、无自动程序（teleop-only） |
-| **Match（比赛）** | `Match` | 主分支比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；中立区 RB 跑 `Ferry` 摆渡）、主分支 `Manual` 与 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 灯带强制全灭**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
+| **Match（比赛）** | `Match` | 主分支比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡）、主分支 `Manual` 与 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
 
 切换规则与安全边界：
 
@@ -25,15 +25,15 @@
 - **仅允许在机器人 Disabled 时切换模式**。Enabled 状态下改动 `Robot Mode` 会被拒绝，选择框自动退回当前生效模式，并在 `/SmartDashboard/Robot Mode Status` 显示原因。切换瞬间取消所有运行中的命令并复位机构输出。
 - 手柄统一使用 Driver Station **1 号槽位（port 1）**的 Xbox 手柄（`CommandXboxController(1)`）。请在 Driver Station 里把要用的手柄拖到 **1 号槽位**。
 
-## 统一手柄键位（port 1，两种模式布局一致，参照主分支键位）
+## 统一手柄键位（port 1，参照主分支键位，部分按键按模式区分功能）
 
 | 按键 | 功能（Demo / Match 差异） |
 |---|---|
 | 左摇杆 X/Y、右摇杆 X | 场相对平移驾驶 / 旋转（Demo 带直行航向保持与起步转向对齐；Match 为主分支驾驶） |
-| **RB（右肩键）按住** | Demo：`Shooting(false)` 演示射球（松键停）；Match：本方半场 `Shooting` 自动瞄准射球 / 中立区 `Ferry` 摆渡 |
+| **RB（右肩键）按住** | Demo：`Shooting(false)` 演示射球（松键停）；Match：无绑定（不动作） |
 | **A 按住** | 节能射球（Demo / Match 各自对应模式的节能射球实现） |
 | **LT（左扳机）按住** | 吸球 `IntakeCommand`（松键停止） |
-| **RT（右扳机）按住** | Indexer + Feeder 反转吐料（-3V），松开归零；Disable 也会强制清零防止卡住 |
+| **RT（右扳机）按住** | Demo：Indexer + Feeder 反转吐料（-3V），松开归零；Match：本方 HUB 一侧 `Shooting` 自动瞄准射球 / 非本方区域 `Ferry` 自动瞄准摆渡（松键停止）。松开或 Disable 均强制清零防卡 |
 | **LB（左肩键）按住** | Indexer + Feeder + 吸球滚轮全链反转（-3V），松开归零；Disable 也会强制清零 |
 | **X 按住** | `Manual` 手动机构控制（Demo / Match 各自对应版本） |
 | **Y 按下** | Hood 归零 + 吸球臂向外归零（撞硬限位电流检测） |
@@ -57,7 +57,7 @@
    - 模式选择框与比赛时间。
    - 所有 Demo 专属参数：`Drive` / `Turn` / `Flywheel` 速度限制（%）、`Hood Angle (%)`、`Force Feed Timeout (s)`、`LED Brightness (%)` 及对应的生效百分比只读显示。
    - `LED Pattern` / `LED Idle Effect` 选择器、LED 状态/驱动信息，以及 `Robot Action` / `Feed Allowed` / `Feed Blocked Reason` / Drum 转速等演示操作面板。
-   - 注意：切到 Match 模式后，此页上的速度/飞轮/Hood 限制**不再生效**（面板上的 `Effective ...` 会显示 100%），LED 状态会显示 `Off`。
+   - 注意：切到 Match 模式后，此页上的速度/飞轮/Hood 限制**不再生效**（面板上的 `Effective ...` 会显示 100%），LED 状态显示 `Green` / `Red`（或亮度为 0 时的 `Off`）。Match 绿灯条件见 `MatchShotReadiness`：机器人 Enabled、在本方 `ALLIANCE ZONE` 内（不在挡网/中立区一侧，符合 G407）、到 HUB 距离在标定表范围（2.118–5.06 m）内、飞轮实测转速在当前距离目标转速 ±1.0 rot/s 内、Hood 角度到位、朝向 HUB 在瞄准容差内且底盘停稳；其余条件为红灯（Disabled 也亮红灯，方便检查接线）。同时发布 `/SmartDashboard/LED Shot Ready` 与 `LED Shot Blocked Reason`。
 3. **`LED Preview`** — 主题配色与动画独立预览（不受实灯亮度或 Match 关灯影响，仅作配色比较）。
 
 ## 构建、部署与仿真
@@ -79,7 +79,7 @@ JAVA_HOME=$HOME/wpilib/2026/jdk ./gradlew build
 - `src/main/java/frc/robot/RobotContainer.java` — 统一容器：共享硬件子系统单例、port 1 统一键位、`Robot Mode` 选择器与 Disabled 切换保护、按模式设置底盘默认命令 / Hood 默认命令 / 视觉开关。
 - `src/main/java/frc/robot/commands/...`（不含 `match` 子包）— **Demo 线命令与逻辑**（`Shooting`、`Manual`、`IntakeCommand`、`DriveCommands` 航向保持等）。
 - `src/main/java/frc/robot/commands/match/...` — **Match（主分支比赛）命令完整拷贝**，独立子包隔离，内部相互引用（`Shooting` 自动瞄准、`Ferry`、`AutoCommands`、`BlockAutoBuilder` 等）。
-- `src/main/java/frc/robot/subsystems/` — 共用子系统单例（`drive`、`Drum`、`Hood`、`LED` 等）与 Match 专用的 `vision/Vision`。`Drive` 与 `DashboardControls` 在底层根据模式决定是否施加 Dashboard 限速与起步对齐；`LED` 在 Match 模式强制输出全灭且不改动已保存的主题选择。
+- `src/main/java/frc/robot/subsystems/` — 共用子系统单例（`drive`、`Drum`、`Hood`、`LED` 等）与 Match 专用的 `vision/Vision`。`Drive` 与 `DashboardControls` 在底层根据模式决定是否施加 Dashboard 限速与起步对齐；`LED` 在 Match 模式输出红/绿可发射指示（规则在 `util/MatchShotReadiness.java`）且不改动已保存的主题选择。
 - `src/main/java/frc/robot/util/DashboardControls.java` — 限速/参数持久化与 Demo/Match 门控（`isDemoMode()` / `isMatchMode()` / `setDemoMode()`）。
 - `src/test/java/frc/robot/UnifiedModeIntegrationTest.java`、`util/DashboardControlsModeTest.java` — 双模式集成与门控/持久化测试。
 
