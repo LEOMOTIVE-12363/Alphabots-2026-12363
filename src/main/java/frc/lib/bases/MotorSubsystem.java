@@ -71,6 +71,20 @@ public class MotorSubsystem extends SubsystemBase {
     return inputs.statorCurrentAmps.length == 0 ? 0.0 : inputs.statorCurrentAmps[0];
   }
 
+  /** Returns the maximum stator current across the leader and any polled followers. */
+  public double getMaxStatorCurrentAmps() {
+    if (inputs.statorCurrentAmps.length == 0) {
+      return 0.0;
+    }
+    double maxAmps = inputs.statorCurrentAmps[0];
+    for (int i = 1; i < inputs.statorCurrentAmps.length; i++) {
+      if (inputs.statorCurrentAmps[i] > maxAmps) {
+        maxAmps = inputs.statorCurrentAmps[i];
+      }
+    }
+    return maxAmps;
+  }
+
   public MotorIO.ControlMode getControlMode() {
     return inputs.controlMode;
   }

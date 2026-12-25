@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.networktables.NetworkTableInstance;
@@ -301,10 +302,15 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void bootsInDemoWithPort1DriveAndVisionDisabledInDemoOnly() {
+  void bootsInDemoWithPort1DriveAndVisionEnabled() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    selectModeDisabled(DashboardControls.MODE_DEMO);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    settle(2);
     assertTrue(DashboardControls.isDemoMode());
     assertEquals(DashboardControls.MODE_DEMO, SmartDashboard.getString("Active Robot Mode", ""));
-    assertFalse(Vision.mInstance.getEnabled(), "vision disabled in Demo");
+    assertTrue(Vision.mInstance.getEnabled(), "vision enabled in Demo as well as Match");
 
     // Port 1 left stick forward moves chassis forward in Demo.
     Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
@@ -370,57 +376,124 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void ledMatchGreenRequiresFlywheelAtSpeedAndValidFieldPosition() {
+  void ledMatchGreenShowsScoringAndFerryZonesWithDebounce() {
     selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
     DriverStationSim.setEnabled(true);
     DriverStationSim.notifyNewData();
 
-    double distance = 3.05;
     double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
     double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
-    double targetDrum = MatchShotReadiness.drumTargetRotps(distance);
-    double targetHood = MatchShotReadiness.hoodTargetRot(distance);
+    Pose2d shotPose = new Pose2d(hubX - 3.05, hubY, Rotation2d.kZero);
 
-    // Valid Blue shot position in own ALLIANCE ZONE aimed at the HUB, chassis settled.
-    Drive.mInstance.setPose(new Pose2d(hubX - distance, hubY, Rotation2d.kZero));
-    settle(15);
-    Drum.mInstance.setVelocityRotPerSec(targetDrum);
-    Hood.mInstance.setPositionRot(targetHood);
-    Drum.mInstance.periodic();
-    Hood.mInstance.periodic();
-    LED.mInstance.periodic();
+    try {
+      // Flywheel stays OFF: scoring zone alone must turn LED green once debounce passes.
+      Drive.mInstance.setPose(shotPose);
+      settle(20); // 0.4 s > 0.25 s debounce
 
-    assertTrue(
-        allPixelsAre(0, 255, 0),
-        "in-position shot with flywheel at speed should be green (reason="
-            + SmartDashboard.getString("LED Shot Blocked Reason", "")
-            + ")");
-    assertTrue(allOnboardPixelsAre(0, 255, 0), "CANdle onboard LEDs must be green when ready");
-    assertEquals("Green", SmartDashboard.getString("LED Effective State", ""));
-    assertTrue(SmartDashboard.getBoolean("LED Shot Ready", false));
+      assertTrue(allPixelsAre(0, 255, 0), "in scoring zone must be green even with drum off");
+      assertTrue(allOnboardPixelsAre(0, 255, 0));
+      assertEquals("Green", SmartDashboard.getString("LED Effective State", ""));
+      assertEquals("", SmartDashboard.getString("LED Shot Blocked Reason", ""));
+      assertTrue(SmartDashboard.getBoolean("LED Shot Ready", false));
 
-    // Flywheel drops below target -> red.
-    Drum.mInstance.setVelocityRotPerSec(targetDrum * 0.5);
-    Drum.mInstance.periodic();
-    LED.mInstance.periodic();
-    assertTrue(allPixelsAre(255, 0, 0), "flywheel below target speed must turn strip red");
+      // Brief 0.06 s excursion outside zone must NOT flip LED back to red (debounce stops chatter).
+      Drive.mInstance.setPose(new Pose2d(14.5, 4.0, Rotation2d.kZero));
+      settle(3);
+      Drive.mInstance.setPose(shotPose);
+      settle(3);
+      assertTrue(allPixelsAre(0, 255, 0), "brief boundary excursion must be debounced");
+
+      // Stay out of all valid zones (far from HUB and ferry target out of range) -> steady red.
+      Drive.mInstance.setPose(new Pose2d(14.5, 4.0, Rotation2d.kZero));
+      settle(20);
+      assertTrue(allPixelsAre(255, 0, 0), "outside all shot/ferry ranges must be red");
+      assertEquals("Red", SmartDashboard.getString("LED Effective State", ""));
+      assertEquals(
+          MatchShotReadiness.REASON_FERRY_OUT_OF_RANGE,
+          SmartDashboard.getString("LED Shot Blocked Reason", ""));
+
+      // Ferry pass zone in neutral zone (within range of alliance landing target) -> green.
+      Pose2d ferryPose = null;
+      for (double x = 5.5; x <= 9.0; x += 0.1) {
+        Pose2d cand = new Pose2d(x, 5.5, Rotation2d.kZero);
+        if (MatchShotReadiness.evaluate(true, false, cand, 0.0, 0.0, 0.0).ferryAllowed()) {
+          ferryPose = cand;
+          break;
+        }
+      }
+      assertNotNull(ferryPose, "expected a ferry-capable pose in neutral zone");
+      Drive.mInstance.setPose(ferryPose);
+      settle(20);
+      assertTrue(allPixelsAre(0, 255, 0), "ferry pass zone must be green too");
+    } finally {
+      Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+      settle(20);
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
+  }
+
+  private static String innerDeferredCommandName() throws Exception {
+    Command outer = SCHEDULER.requiring(Drum.mInstance);
+    assertNotNull(outer, "RT must schedule a command requiring Drum");
     assertEquals(
-        MatchShotReadiness.REASON_FLYWHEEL_NOT_AT_SPEED,
-        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+        "edu.wpi.first.wpilibj2.command.DeferredCommand",
+        outer.getClass().getName(),
+        "Match RT shootOrFerryCommand is wrapped in Commands.defer");
+    java.lang.reflect.Field f = outer.getClass().getDeclaredField("m_command");
+    f.setAccessible(true);
+    Command inner = (Command) f.get(outer);
+    assertNotNull(inner);
+    return inner.getClass().getName();
+  }
 
-    // Flywheel back at target, but robot is on the neutral-zone side of the HUB (behind the net).
-    Drum.mInstance.setVelocityRotPerSec(targetDrum);
-    Drive.mInstance.setPose(new Pose2d(hubX + distance, hubY, Rotation2d.k180deg));
-    Drum.mInstance.periodic();
-    Hood.mInstance.periodic();
-    LED.mInstance.periodic();
-    assertTrue(allPixelsAre(255, 0, 0), "behind the HUB net must be red even at full speed");
-    assertTrue(allOnboardPixelsAre(255, 0, 0), "CANdle onboard LEDs must also turn red");
-    assertEquals(
-        MatchShotReadiness.REASON_OUTSIDE_ALLIANCE_ZONE,
-        SmartDashboard.getString("LED Shot Blocked Reason", ""));
+  @Test
+  void rightTriggerHasNoDeadZoneBetweenHubAndAllianceZoneLine() throws Exception {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
 
-    SCHEDULER.cancelAll();
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+
+    try {
+      // Between old HUB-center boundary (4.623) and alliance-zone line (5.185) used to run INACTIVE
+      // Ferry.
+      Drive.mInstance.stop();
+      settle(5);
+      Drive.mInstance.setPose(new Pose2d(hubX + 0.2, hubY, Rotation2d.kZero));
+      pressRightTrigger();
+      settle(2);
+      assertEquals(
+          "frc.robot.commands.match.ShootingCommand.Shooting",
+          innerDeferredCommandName(),
+          "inside alliance zone must run HUB Shooting, not inactive Ferry: pose="
+              + Drive.mInstance.getPose()
+              + " alliance="
+              + edu.wpi.first.wpilibj.DriverStation.getAlliance()
+              + " inZone="
+              + FieldLayout.isPoseWithinAllianceZone(false, Drive.mInstance.getPose()));
+      releaseRightTrigger();
+      settle(3);
+
+      // Outside alliance zone runs Ferry (which has an active target there).
+      Drive.mInstance.stop();
+      settle(5);
+      Drive.mInstance.setPose(new Pose2d(6.0, hubY, Rotation2d.kZero));
+      pressRightTrigger();
+      settle(2);
+      assertEquals("frc.robot.commands.match.FerryCommand.Ferry", innerDeferredCommandName());
+      releaseRightTrigger();
+      settle(3);
+    } finally {
+      releaseRightTrigger();
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
   }
 
   @Test
@@ -574,6 +647,59 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
+  void matchShootingHighStatorCurrentTriggersUnjamBackOff() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    Drive.mInstance.setPose(new Pose2d(hubX - 2.5, hubY, Rotation2d.kZero));
+    settle(5);
+
+    try {
+      pressRightTrigger();
+      // Wait until Shooting leaves AIM and drives the feeder at velocity.
+      boolean feeding = false;
+      for (int i = 0; i < 300; i++) {
+        settle(1);
+        if (Feeder.mInstance.getVelocitySetpointRotPerSec() > 40.0) {
+          feeding = true;
+          break;
+        }
+      }
+      assertTrue(feeding, "Match Shooting must reach velocity feeding before jam test");
+      // Feeding must run forward cleanly without false UNJAM before any fault is injected.
+      settle(60); // 1.2 s of healthy simulated feed
+      assertTrue(
+          Feeder.mInstance.getVelocitySetpointRotPerSec() > 40.0,
+          "healthy feed must not false-trigger UNJAM after entering SHOOT");
+
+      // Force both leader/follower stator currents above new 70 A threshold (80 A > 70 A).
+      Indexer.mInstance.setStatorCurrentAmpsOverrideForTest(80.0);
+      Feeder.mInstance.setStatorCurrentAmpsOverrideForTest(80.0);
+      settle(22); // 0.44 s > 0.3 s current jam debounce
+
+      assertEquals(
+          -ShootingConstants.UNJAM_Feeder_Current.getAsDouble(),
+          Feeder.mInstance.getVoltageSetpoint(),
+          0.05,
+          "current jam must enter UNJAM and run feeder reverse voltage");
+      assertTrue(
+          Indexer.mInstance.getVelocitySetpointRotPerSec()
+              < -ShootingConstants.UNJAM_INDEXER_Current.getAsDouble() + 1.0,
+          "UNJAM must command negative indexer velocity");
+    } finally {
+      Indexer.mInstance.setStatorCurrentAmpsOverrideForTest(null);
+      Feeder.mInstance.setStatorCurrentAmpsOverrideForTest(null);
+      releaseRightTrigger();
+      SCHEDULER.cancelAll();
+      settle(2);
+    }
+  }
+
+  @Test
   void ledBackAndStartButtonsOnlyWorkInDemoMode() {
     String initialPattern = NT.getEntry(LED.PATTERN_SETTING_KEY + "/selected").getString("");
     String initialEffect = NT.getEntry(LED.EFFECT_SETTING_KEY + "/selected").getString("");
@@ -632,6 +758,158 @@ class UnifiedModeIntegrationTest {
         "D-pad Left should start intake deploy homing");
     DriverStationSim.setJoystickPOV(PORT, 0, -1);
     SCHEDULER.cancelAll();
+  }
+
+  @Test
+  void drivePoseUsesStandardShooterPlusXWithout180Offset() {
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(40.0)));
+    assertEquals(40.0, Drive.mInstance.getPose().getRotation().getDegrees(), 1e-4);
+  }
+
+  @Test
+  void visionConversionAndStepLimiterPreventViolentTagReacquisitionJumps() {
+    Pose2d converted =
+        Vision.toShooterFramePose(new Pose2d(5.0, 4.0, Rotation2d.fromDegrees(-20.0)));
+    assertEquals(5.0, converted.getX(), 1e-9);
+    assertEquals(4.0, converted.getY(), 1e-9);
+    assertEquals(160.0, converted.getRotation().getDegrees(), 1e-6);
+
+    Drive.mInstance.setPose(new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0)));
+    settle(1);
+    Pose2d target = new Pose2d(5.0, 3.0, Rotation2d.fromDegrees(100.0));
+    double startX = Drive.mInstance.getPose().getX();
+    double startDeg = Drive.mInstance.getPose().getRotation().getDegrees();
+
+    // One periodic step toward a far target must be strictly bounded, never a teleport.
+    Drive.mInstance.setVisionCorrectionTarget(target, true);
+    settle(1);
+    assertEquals(
+        0.04,
+        Math.hypot(
+            Drive.mInstance.getPose().getX() - startX, Drive.mInstance.getPose().getY() - 3.0),
+        1e-4,
+        "single loop vision correction must not move more than max step");
+    assertTrue(Drive.mInstance.getPose().getX() > startX, "correction must move toward target");
+    assertTrue(
+        Math.abs(Drive.mInstance.getPose().getRotation().getDegrees() - startDeg) <= 1.2 + 1e-4,
+        "single loop heading correction must be rate limited");
+
+    // Keep refreshing with the latest vision target (like new Limelight frames arriving).
+    for (int i = 0; i < 200; i++) {
+      Drive.mInstance.setVisionCorrectionTarget(target, true);
+      settle(1);
+    }
+    assertEquals(target.getX(), Drive.mInstance.getPose().getX(), 1e-3, "correction must converge");
+    assertEquals(target.getY(), Drive.mInstance.getPose().getY(), 1e-3);
+    assertEquals(
+        0.0,
+        MathUtil.angleModulus(
+            Drive.mInstance.getPose().getRotation().getRadians()
+                - target.getRotation().getRadians()),
+        Math.toRadians(1.0));
+    assertFalse(Drive.mInstance.isVisionConverging(), "converged pose is no longer converging");
+  }
+
+  @Test
+  void firstValidVisionEstimateSeedsPositionAndHeadingAfterRestart() {
+    String camName = "limelight_seed_test";
+    Vision testVision = new Vision(camName);
+    testVision.enable();
+
+    Drive.mInstance.setPose(new Pose2d(0.2, 0.3, Rotation2d.kZero));
+    settle(2);
+
+    double[] botpose = new double[11 + 7 * 2];
+    botpose[0] = 5.5; // x meters
+    botpose[1] = 3.2; // y meters
+    botpose[5] = 30.0; // yaw deg
+    botpose[6] = 10.0; // latency ms
+    botpose[7] = 2.0; // tagCount
+    botpose[9] = 2.0; // avgTagDist
+    NT.getEntry("/" + camName + "/botpose_wpiblue").setDoubleArray(botpose);
+    NT.getEntry("/" + camName + "/ta").setDouble(0.2);
+    SmartDashboard.updateValues();
+    NT.flush();
+
+    testVision.periodic();
+
+    Pose2d pose = Drive.mInstance.getPose();
+    assertEquals(5.5, pose.getX(), 0.05, "first valid vision must snap X to camera pose");
+    assertEquals(3.2, pose.getY(), 0.05, "first valid vision must snap Y to camera pose");
+    double expectedHeadingRad = Math.toRadians(30.0 + 180.0);
+    assertEquals(
+        0.0,
+        Math.abs(MathUtil.angleModulus(pose.getRotation().getRadians() - expectedHeadingRad)),
+        Math.toRadians(1.0),
+        "first valid vision must snap shooter heading");
+  }
+
+  @Test
+  void blueFieldRelativeDriveFollowsFieldAxesAtNonZeroIntakeHeading() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(60)));
+    settle(2);
+    assertEquals(60.0, Drive.mInstance.getPose().getRotation().getDegrees(), 2.0);
+
+    double x0 = Drive.mInstance.getPose().getX();
+    double y0 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 1, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 1, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getX() > x0 + 0.2,
+        "Blue push-forward must move along field +X even when intake heading is 60 deg");
+    assertEquals(y0, Drive.mInstance.getPose().getY(), 0.3);
+
+    Drive.mInstance.setPose(new Pose2d(3.0, 4.0, Rotation2d.fromDegrees(-70)));
+    settle(2);
+    double x1 = Drive.mInstance.getPose().getX();
+    double y1 = Drive.mInstance.getPose().getY();
+    DriverStationSim.setJoystickAxis(PORT, 0, -0.8);
+    settle(45);
+    DriverStationSim.setJoystickAxis(PORT, 0, 0.0);
+    settle(10);
+    assertTrue(
+        Drive.mInstance.getPose().getY() > y1 + 0.2,
+        "Blue push-left must move along field +Y even when intake heading is -70 deg");
+    assertEquals(x1, Drive.mInstance.getPose().getX(), 0.3);
+  }
+
+  @Test
+  void matchAutoAimTurnsIntakeHeadingTowardBlueHubNotAway() {
+    selectModeDisabled(DashboardControls.MODE_MATCH);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.notifyNewData();
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    double hubX = Constants.FieldConstants.BLUE_HUB_LOCATION.getX();
+    double hubY = Constants.FieldConstants.BLUE_HUB_LOCATION.getY();
+    Drive.mInstance.setPose(new Pose2d(hubX - 3.0, hubY, Rotation2d.kPi));
+    settle(5);
+
+    pressRightTrigger();
+    settle(150);
+    releaseRightTrigger();
+
+    Pose2d endPose = Drive.mInstance.getPose();
+    double targetRad = Math.atan2(hubY - endPose.getY(), hubX - endPose.getX());
+    double currentRad = endPose.getRotation().getRadians();
+    double errToHub = Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad));
+    double errOpposite =
+        Math.abs(edu.wpi.first.math.MathUtil.angleModulus(currentRad - targetRad + Math.PI));
+    assertTrue(
+        errToHub < 0.35 && errToHub < errOpposite,
+        "Holding RT on Blue HUB side must aim toward HUB: currentDeg="
+            + Math.toDegrees(currentRad)
+            + " targetDeg="
+            + Math.toDegrees(targetRad));
   }
 
   @Test

@@ -16,8 +16,8 @@
 
 | 模式 | Elastic `Robot Mode` 选项 | 行为 |
 |---|---|---|
-| **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；不启用视觉里程计融合、无自动程序（teleop-only） |
-| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight MegaTag2 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡；按住 X 为省电射球 `Shooting(true)`）、比赛版 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示可发射状态（绿灯=可发射，红灯=不可发射）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
+| **Demo（演示）** | `Demo` | Demo 射球（按 Elastic `Flywheel Speed Limit (%)` 与 `Hood Angle (%)` 出球，不自动转向瞄准）、Demo `Manual`、Demo `IntakeCommand`；LED 灯带主题/动画生效；`Drive` / `Turn` / `Flywheel` 速度限制生效；`Back` / `Start` 切换灯带主题/待机动画；启用视觉定位融合（与 Match 相同）、无自动程序（teleop-only） |
+| **Match（比赛）** | `Match` | 比赛射球（基于里程计融合 Limelight 视觉定位、按距离自动计算飞轮转速/Hood 角度并转向瞄准 HUB；按住 RT 射球，非本方 HUB 一侧 RT 跑 `Ferry` 摆渡；按住 X 为省电射球 `Shooting(true)`）、比赛版 `IntakeCommand`；视觉定位启用；自动程序（`Auto Choices`：PathPlanner 自动 + `Block Auto`）可用；**LED 外部灯带与 CANdle 板载灯显示位置可用状态（绿灯=当前位置可射球得分或可把球摆渡传回己方，红灯=不在可射/可传范围内）**，**Elastic 上所有底盘/转向/飞轮限速与 Hood 百分比设置一律不生效**（内部强制按 100% 比例执行） |
 
 切换规则与安全边界：
 
@@ -80,7 +80,7 @@ JAVA_HOME=$HOME/wpilib/2026/jdk ./gradlew build
 - `src/main/java/frc/robot/RobotContainer.java` — 统一容器：共享硬件子系统单例、port 1 统一键位、`Robot Mode` 选择器与 Disabled 切换保护、按模式设置底盘默认命令 / Hood 默认命令 / 视觉开关。
 - `src/main/java/frc/robot/commands/...`（不含 `match` 子包）— **Demo 线命令与逻辑**（`Shooting`、`Manual`、`IntakeCommand`、`DriveCommands` 航向保持等）。
 - `src/main/java/frc/robot/commands/match/...` — **Match（比赛）命令集**，独立子包隔离，内部相互引用（`Shooting` 自动瞄准、`Ferry`、`AutoCommands`、`BlockAutoBuilder` 等）。
-- `src/main/java/frc/robot/subsystems/` — 共用子系统单例（`drive`、`Drum`、`Hood`、`LED` 等）与 Match 专用的 `vision/Vision`。`Drive` 与 `DashboardControls` 在底层根据模式决定是否施加 Dashboard 限速与起步对齐；`LED` 在 Match 模式输出红/绿可发射指示（规则在 `util/MatchShotReadiness.java`）且不改动已保存的主题选择。
+- `src/main/java/frc/robot/subsystems/` — 共用子系统单例（`drive`、`Drum`、`Hood`、`LED` 等）与 `vision/Vision`（Demo 与 Match 均启用视觉定位融合）。`Drive` 与 `DashboardControls` 在底层根据模式决定是否施加 Dashboard 限速与起步对齐；`LED` 在 Match 模式输出红/绿可发射指示（规则在 `util/MatchShotReadiness.java`）且不改动已保存的主题选择。
 - `src/main/java/frc/robot/util/DashboardControls.java` — 限速/参数持久化与 Demo/Match 门控（`isDemoMode()` / `isMatchMode()` / `setDemoMode()`）。
 - `src/test/java/frc/robot/UnifiedModeIntegrationTest.java`、`util/DashboardControlsModeTest.java` — 双模式集成与门控/持久化测试。
 

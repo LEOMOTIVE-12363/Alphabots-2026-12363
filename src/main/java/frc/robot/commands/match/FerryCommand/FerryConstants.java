@@ -29,14 +29,17 @@ public class FerryConstants {
   public static final InterpolatingDoubleTreeMap ferryDistanceToHoodDeg =
       new InterpolatingDoubleTreeMap();
 
+  public static final double MIN_FERRY_DISTANCE_M = 2.118 * 1.4;
+  public static final double MAX_FERRY_DISTANCE_M = 5.06 * 1.4;
+
   static {
-    ferryDistanceToShooterRotps.put(2.118 * 1.4, 49.5);
+    ferryDistanceToShooterRotps.put(MIN_FERRY_DISTANCE_M, 49.5);
     ferryDistanceToShooterRotps.put(2.54 * 1.4, 51.08);
     ferryDistanceToShooterRotps.put(3.05 * 1.4, 53.6);
     ferryDistanceToShooterRotps.put(3.53 * 1.4, 55.26);
     ferryDistanceToShooterRotps.put(4.15 * 1.4, 58.);
     ferryDistanceToShooterRotps.put(4.55 * 1.4, 61.2);
-    ferryDistanceToShooterRotps.put(5.06 * 1.4, 64.2);
+    ferryDistanceToShooterRotps.put(MAX_FERRY_DISTANCE_M, 64.2);
 
     ferryDistanceToHoodDeg.put(2.118 * 1.2, 0.);
     ferryDistanceToHoodDeg.put(2.54 * 1.2, 5.);

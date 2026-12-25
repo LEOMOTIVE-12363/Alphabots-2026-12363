@@ -23,6 +23,8 @@ public interface GyroIO {
 
   public default void updateInputs(GyroIOInputs inputs) {}
 
+  public default void setYaw(double degrees) {}
+
   /** Returns Phoenix status signals that the drive can refresh together in one JNI call. */
   public default BaseStatusSignal[] getStatusSignals() {
     return new BaseStatusSignal[0];
