@@ -463,11 +463,7 @@ public class Drive extends SubsystemBase {
   /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    Pose2d internal = poseEstimator.getEstimatedPosition();
-    Rotation2d intakeHeading =
-        Rotation2d.fromRadians(
-            MathUtil.angleModulus(internal.getRotation().getRadians() + Math.PI));
-    return new Pose2d(internal.getTranslation(), intakeHeading);
+    return toPublicPose(poseEstimator.getEstimatedPosition());
   }
 
   /** Returns the current odometry rotation. */
@@ -482,9 +478,7 @@ public class Drive extends SubsystemBase {
    */
   public void setPose(Pose2d pose) {
     poseExplicitlySet = true;
-    Rotation2d internalHeading =
-        Rotation2d.fromRadians(MathUtil.angleModulus(pose.getRotation().getRadians() - Math.PI));
-    Pose2d internalPose = new Pose2d(pose.getTranslation(), internalHeading);
+    Pose2d internalPose = toInternalPose(pose);
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), internalPose);
     if (Constants.currentMode == Mode.SIM) {
       MapleSimArena.getInstance().setRobotPose(internalPose);
@@ -502,6 +496,20 @@ public class Drive extends SubsystemBase {
             lastModulePositions,
             new Pose2d(0.0, 0.0, rawGyroRotation));
     startupHeadingInitialized = true;
+  }
+
+  static Pose2d toPublicPose(Pose2d internalPose) {
+    Rotation2d heading =
+        Rotation2d.fromRadians(
+            MathUtil.angleModulus(internalPose.getRotation().getRadians() + Math.PI));
+    return new Pose2d(internalPose.getTranslation(), heading);
+  }
+
+  static Pose2d toInternalPose(Pose2d publicPose) {
+    Rotation2d heading =
+        Rotation2d.fromRadians(
+            MathUtil.angleModulus(publicPose.getRotation().getRadians() - Math.PI));
+    return new Pose2d(publicPose.getTranslation(), heading);
   }
 
   private static ChassisSpeeds flipFrameSpeeds(ChassisSpeeds speeds) {
@@ -557,7 +565,7 @@ public class Drive extends SubsystemBase {
       double timestampSeconds,
       Matrix<N3, N1> visionMeasurementStdDevs) {
     poseEstimator.addVisionMeasurement(
-        visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
+        toInternalPose(visionRobotPoseMeters), timestampSeconds, visionMeasurementStdDevs);
   }
 
   /** Returns the maximum linear speed in meters per sec. */
