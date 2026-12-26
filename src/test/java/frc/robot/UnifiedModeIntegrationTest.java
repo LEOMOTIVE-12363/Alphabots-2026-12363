@@ -579,8 +579,11 @@ class UnifiedModeIntegrationTest {
     release(BUTTON_X);
 
     press(BUTTON_A);
-    assertNull(
-        SCHEDULER.requiring(Drum.mInstance), "Match A must be unbound and not start shooting");
+    assertNotNull(
+        SCHEDULER.requiring(Drum.mInstance), "Match A must start Manual fixed-setpoint shooting");
+    assertEquals(
+        "frc.robot.commands.match.ManualCommand.Manual",
+        SCHEDULER.requiring(Drum.mInstance).getClass().getName());
     release(BUTTON_A);
 
     DriverStationSim.setJoystickAxis(PORT, AXIS_LEFT_TRIGGER, 0.6);

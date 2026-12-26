@@ -55,7 +55,7 @@ import org.littletonrobotics.junction.networktables.LoggedDashboardChooser;
  *
  * <ul>
  *   <li>RB: Demo shooting (Elastic limits) in Demo; unbound in Match
- *   <li>A: Energy-save shooting in Demo; unbound in Match
+ *   <li>A: Energy-save shooting in Demo; Manual fixed-setpoint shooting in Match
  *   <li>LT (hold): Intake; RT (hold): Match shoot/ferry auto-aim, Demo reverse eject; LB (hold):
  *       reverse eject; X (hold): Manual in Demo, energy-save auto-aim shooting in Match
  *   <li>Y: Hood + intake-outward homing; D-pad Left: intake-inward homing; B: heading reset (works
@@ -338,6 +338,10 @@ public class RobotContainer {
         .a()
         .and(this::isDemoMode)
         .whileTrue(new frc.robot.commands.ShootingCommand.Shooting(true));
+    controller
+        .a()
+        .and(this::isMatchMode)
+        .whileTrue(new frc.robot.commands.match.ManualCommand.Manual());
 
     // ---- Intake on LT (hold) ----
     controller
@@ -349,7 +353,7 @@ public class RobotContainer {
         .and(this::isMatchMode)
         .whileTrue(new frc.robot.commands.match.IntakeCommand.IntakeCommand());
 
-    // ---- X (hold): Manual in Demo, energy-save auto-aim shooting in Match; Match A unbound ----
+    // ---- X (hold): Manual in Demo, energy-save auto-aim shooting in Match ----
     controller.x().and(this::isDemoMode).whileTrue(new frc.robot.commands.ManualCommand.Manual());
     controller
         .x()
