@@ -95,11 +95,11 @@ public final class ShootingConstants {
   public static final InterpolatingDoubleTreeMap distanceToHoodDeg =
       new InterpolatingDoubleTreeMap();
 
-  // Live global multiplier on top of distanceToShooterRotps (default 1.0 = use table values
-  // directly). Balls landing SHORT -> raise, LONG -> lower. Tune live in Match with D-pad
-  // Up/Down (+-0.01) or NT key /Tuning/Shooting/kSpeedNear.
+  // Live global multiplier on top of distanceToShooterRotps (default 1.06). Balls landing
+  // SHORT -> raise, LONG -> lower. Tune live in Match with D-pad Up/Down (+-0.01) or NT key
+  // /Tuning/Shooting/kSpeedNear.
   public static final LoggedTunableNumber kSpeed =
-      new LoggedTunableNumber("Shooting/kSpeedNear", 1.04);
+      new LoggedTunableNumber("Shooting/kSpeedNear", 1.06);
 
   static {
     // Hand-editable distance lookup table (robot center to HUB, meters):
