@@ -207,7 +207,7 @@ public class Shooting extends Command {
     Logger.recordOutput("Shooting/chassisStopped", isChassisStopped());
   }
 
-  /** The drum setpoint for a distance: sim-derived table times the distance-dependent kSpeed. */
+  /** The drum setpoint for a distance: lookup table value times the live kSpeed multiplier. */
   private double drumSetpointRotps(double distance) {
     return !isEnergySave
         ? (ShootingConstants.distanceToShooterRotps.get(distance)
@@ -217,16 +217,12 @@ public class Shooting extends Command {
             * 1.008);
   }
 
-  /** Drive the flywheel and hood to the interpolated sektpoints for the current distance. */
+  /** Drive the flywheel and hood to the interpolated setpoints for the current distance. */
   private void prepareShooter() {
     double distance = distanceToHub();
     Drum.mInstance.setVelocityRotPerSec(drumSetpointRotps(distance));
     Hood.mInstance.setPositionRot(ShootingConstants.distanceToHoodDeg.get(distance) / 360.);
     Logger.recordOutput("Shooting/drumSetpointRotps", drumSetpointRotps(distance));
-    Logger.recordOutput("Shooting/simDrumRotps", ShootingConstants.simDrumRotps(distance));
-    // Sim-predicted hood angle (mechanism deg) for the current distance, next to the actual
-    // table setpoint so field edits to the table are visible against the model.
-    Logger.recordOutput("Shooting/simHoodDeg", ShootingConstants.simHoodDeg(distance));
     Logger.recordOutput(
         "Shooting/hoodSetpointDeg", ShootingConstants.distanceToHoodDeg.get(distance));
   }
@@ -247,16 +243,11 @@ public class Shooting extends Command {
     // error is measured against the moving profile setpoint and is near zero mid-turn.
     boolean aimReady = Math.abs(goalErrorRad()) < ShootingConstants.AIM_ANGLE_TOLERANCE_RAD;
     boolean chassisStopped = isChassisStopped();
-    // Never start feeding while the pose is mid-glide onto a fresh distant vision measurement
-    // (distance table lookup would otherwise use a transient wrong distance). Blind shooting is
-    // unaffected because isVisionConverging() is false when no recent vision target exists.
-    boolean poseConverged = !Drive.mInstance.isVisionConverging();
     Logger.recordOutput("Shooting/aimReady", aimReady);
     Logger.recordOutput("Shooting/hoodReady", hoodReady);
     Logger.recordOutput("Shooting/drumReady", drumReady);
     Logger.recordOutput("Shooting/chassisReady", chassisStopped);
-    Logger.recordOutput("Shooting/poseConverged", poseConverged);
-    return drumReady && hoodReady && aimReady && chassisStopped && poseConverged;
+    return drumReady && hoodReady && aimReady && chassisStopped;
   }
 
   /**

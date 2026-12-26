@@ -1,48 +1,41 @@
 package frc.robot.subsystems.vision;
 
-import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.VecBuilder;
+import edu.wpi.first.math.interpolation.InterpolatingDoubleTreeMap;
+import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
 import edu.wpi.first.wpilibj.RobotController;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
+import frc.robot.Constants;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.util.LimelightHelpers;
 import frc.robot.util.LimelightHelpers.PoseEstimate;
-import java.util.ArrayList;
-import java.util.List;
 import org.littletonrobotics.junction.Logger;
 
 /**
- * Vision localization from a single Limelight using WPILib blue pose (botpose_wpiblue). Camera pose
- * rotation points along the intake side, so it is rotated 180 deg into the robot shooter +X frame.
- *
- * <p>Each new Limelight frame is evaluated at most once (deduplicated by measurement timestamp).
- * Multi-tag solves seed and correct both position and heading; single-tag solves only correct
- * position when close to the current estimate or mutually consistent across several consecutive
- * frames (rejecting multi-modal single-tag PnP ghosts). Accepted targets are handed to {@link
- * Drive} which converges to them at a bounded slew rate so re-acquisition never teleports the pose.
+ * Vision localization from a single Limelight running MegaTag2 AprilTag pose estimation. Publishes
+ * the robot orientation each loop (required by MegaTag2) and feeds accepted pose estimates into the
+ * drive odometry. Heading stays locked to the gyro, so rotation is given an enormous std dev.
  */
 public class Vision extends SubsystemBase {
 
   public static final Vision mInstance = new Vision("limelight");
-  // public static final Vision mInstance2 = new Vision("limelight-l");
 
-  // A single-tag pose farther than this from current fused pose is treated as a suspect jump unless
-  // the last few single-tag measurements form a tight cluster.
-  static final double SINGLE_TAG_INNOVATION_GATE_METERS = 1.2;
-  static final double SINGLE_TAG_CLUSTER_MAX_SPAN_METERS = 0.5;
-  static final double SINGLE_TAG_CLUSTER_MAX_GAP_SEC = 0.5;
-  static final int SINGLE_TAG_CLUSTER_MIN_SAMPLES = 3;
+  // Reject vision while moving faster than these thresholds; MegaTag2 degrades under speed.
+  private static final double MAX_LINEAR_SPEED_MPS = 2.0;
+  private static final double MAX_ANGULAR_SPEED_RAD_PER_SEC = 3.0;
+
+  // Heading is always locked to the gyro, so give rotation a huge std dev.
+  private static final double THETA_STD_DEV_RAD = 99999999.0;
+
+  // TA (target area, 0-100) maps to XY std dev in meters. Larger TA = closer tag = more trust.
+  private static final InterpolatingDoubleTreeMap TA_TO_XY_STD_DEV_METERS = taToXYStdDevMeters();
 
   private final String name;
   private final Alert disconnectedAlert;
 
   private boolean enabled = true;
-  private boolean seededFromVision = false;
-  private double lastProcessedTimestampSec = Double.NEGATIVE_INFINITY;
-  private double lastSingleTagTimestampSec = Double.NEGATIVE_INFINITY;
-  private final List<Pose2d> recentSingleTagPoses = new ArrayList<>();
 
   public Vision(String name) {
     super(name);
@@ -50,6 +43,11 @@ public class Vision extends SubsystemBase {
     this.disconnectedAlert =
         new Alert("Disconnected vision camera \"" + name + "\".", AlertType.kWarning);
     LimelightHelpers.SetIMUMode(name, 1);
+
+    // No camera hardware or vision simulation outside the real robot.
+    if (Constants.currentMode != Constants.Mode.REAL) {
+      enabled = false;
+    }
   }
 
   @Override
@@ -64,12 +62,13 @@ public class Vision extends SubsystemBase {
     updateLocalization();
   }
 
-  /** Publishes the robot orientation to the Limelight. */
+  /** Publishes the robot orientation to the Limelight, required by MegaTag2. */
   private void updateGyro() {
+    ChassisSpeeds speeds = Drive.mInstance.getChassisSpeeds();
     LimelightHelpers.SetRobotOrientation(
         name,
         Drive.mInstance.getRotation().getDegrees(),
-        Math.toDegrees(Drive.mInstance.getChassisSpeeds().omegaRadiansPerSecond),
+        Math.toDegrees(speeds.omegaRadiansPerSecond),
         0.0,
         0.0,
         0.0,
@@ -77,115 +76,37 @@ public class Vision extends SubsystemBase {
   }
 
   private void updateLocalization() {
-    PoseEstimate estimate = LimelightHelpers.getBotPoseEstimate_wpiBlue(name);
-    if (estimate != null) {
-      Logger.recordOutput(name + "/TagCount", estimate.tagCount);
-      Logger.recordOutput(name + "/CameraPose", estimate.pose);
+    // Reject vision while moving fast; MegaTag2 estimates degrade under speed.
+    ChassisSpeeds speeds = Drive.mInstance.getChassisSpeeds();
+    if (Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond) > MAX_LINEAR_SPEED_MPS
+        || Math.abs(speeds.omegaRadiansPerSecond) > MAX_ANGULAR_SPEED_RAD_PER_SEC) {
+      return;
     }
-    Logger.recordOutput(name + "/VisionSeeded", seededFromVision);
 
+    PoseEstimate estimate = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2(name);
     if (estimate == null
         || (estimate.pose.getX() == 0.0 && estimate.pose.getY() == 0.0)
         || estimate.tagCount < 1) {
       return;
     }
 
-    // Never evaluate or fuse the same Limelight measurement frame more than once.
-    if (estimate.timestampSeconds <= lastProcessedTimestampSec + 1e-6) {
-      Logger.recordOutput(name + "/DuplicateFrameSkipped", true);
-      return;
-    }
-    lastProcessedTimestampSec = estimate.timestampSeconds;
+    double xyStdDev = TA_TO_XY_STD_DEV_METERS.get(Math.max(0.0, LimelightHelpers.getTA(name)));
+    Drive.mInstance.addVisionMeasurement(
+        estimate.pose,
+        estimate.timestampSeconds,
+        VecBuilder.fill(xyStdDev, xyStdDev, THETA_STD_DEV_RAD));
 
-    Pose2d shooterVisionPose = toShooterFramePose(estimate.pose);
-    boolean accepted = false;
-    boolean correctHeading = estimate.tagCount >= 2;
-
-    if (!seededFromVision) {
-      if (estimate.tagCount >= 2) {
-        accepted = true;
-      } else {
-        recordSingleTagSample(shooterVisionPose, estimate.timestampSeconds);
-        accepted =
-            isSingleTagClusterConsistent(
-                recentSingleTagPoses,
-                SINGLE_TAG_CLUSTER_MIN_SAMPLES,
-                SINGLE_TAG_CLUSTER_MAX_SPAN_METERS);
-      }
-      if (accepted) {
-        // One-time exact startup seed so robot does not sit at (0, 0) off-field after restart.
-        Drive.mInstance.setPose(shooterVisionPose);
-        seededFromVision = true;
-        recentSingleTagPoses.clear();
-        Logger.recordOutput(name + "/VisionSeeded", true);
-      }
-    } else {
-      Pose2d currentPose = Drive.mInstance.getPose();
-      double innovationMeters =
-          currentPose.getTranslation().getDistance(shooterVisionPose.getTranslation());
-      if (estimate.tagCount >= 2) {
-        accepted = true;
-        recentSingleTagPoses.clear();
-      } else {
-        recordSingleTagSample(shooterVisionPose, estimate.timestampSeconds);
-        boolean clusterConsistent =
-            isSingleTagClusterConsistent(
-                recentSingleTagPoses,
-                SINGLE_TAG_CLUSTER_MIN_SAMPLES,
-                SINGLE_TAG_CLUSTER_MAX_SPAN_METERS);
-        accepted = innovationMeters < SINGLE_TAG_INNOVATION_GATE_METERS || clusterConsistent;
-      }
-
-      if (accepted) {
-        Drive.mInstance.setVisionCorrectionTarget(shooterVisionPose, correctHeading);
-      }
-    }
-
-    Logger.recordOutput(name + "/VisionAccepted", accepted);
-    if (accepted) {
-      Logger.recordOutput(name + "/Estimate/Pose", shooterVisionPose);
-      Logger.recordOutput(name + "/Estimate/TimestampSeconds", estimate.timestampSeconds);
-      Logger.recordOutput(name + "/Estimate/TagCount", estimate.tagCount);
-      Logger.recordOutput(name + "/Estimate/AverageTagDistance", estimate.avgTagDist);
-    }
+    Logger.recordOutput(name + "/Estimate/Pose", estimate.pose);
+    Logger.recordOutput(name + "/Estimate/TimestampSeconds", estimate.timestampSeconds);
+    Logger.recordOutput(name + "/Estimate/TagCount", estimate.tagCount);
+    Logger.recordOutput(name + "/Estimate/AverageTagDistance", estimate.avgTagDist);
   }
 
-  private void recordSingleTagSample(Pose2d shooterVisionPose, double timestampSec) {
-    if (timestampSec - lastSingleTagTimestampSec > SINGLE_TAG_CLUSTER_MAX_GAP_SEC) {
-      recentSingleTagPoses.clear();
-    }
-    lastSingleTagTimestampSec = timestampSec;
-    recentSingleTagPoses.add(shooterVisionPose);
-    while (recentSingleTagPoses.size() > SINGLE_TAG_CLUSTER_MIN_SAMPLES) {
-      recentSingleTagPoses.remove(0);
-    }
-  }
-
-  /**
-   * True when at least {@code minSamples} trailing poses are mutually within {@code maxSpanMeters}.
-   */
-  public static boolean isSingleTagClusterConsistent(
-      List<Pose2d> poses, int minSamples, double maxSpanMeters) {
-    if (poses == null || poses.size() < minSamples || minSamples < 2) {
-      return false;
-    }
-    int start = poses.size() - minSamples;
-    for (int i = start; i < poses.size(); i++) {
-      for (int j = i + 1; j < poses.size(); j++) {
-        double d = poses.get(i).getTranslation().getDistance(poses.get(j).getTranslation());
-        if (d > maxSpanMeters) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
-  /** Connected if the botpose_wpiblue array has been updated within the last 500ms. */
+  /** Connected if the "tv" entry has been updated within the last 250ms. */
   private boolean isConnected() {
     return (RobotController.getFPGATime()
-            - LimelightHelpers.getLimelightNTTableEntry(name, "botpose_wpiblue").getLastChange())
-        < 500_000;
+            - LimelightHelpers.getLimelightNTTableEntry(name, "tv").getLastChange())
+        < 250_000;
   }
 
   public void disable() {
@@ -200,7 +121,12 @@ public class Vision extends SubsystemBase {
     return enabled;
   }
 
-  public static Pose2d toShooterFramePose(Pose2d cameraPose) {
-    return new Pose2d(cameraPose.getTranslation(), cameraPose.getRotation().plus(Rotation2d.kPi));
+  private static InterpolatingDoubleTreeMap taToXYStdDevMeters() {
+    InterpolatingDoubleTreeMap map = new InterpolatingDoubleTreeMap();
+    map.put(0.0, 4.00); // Barely visible, almost no trust
+    map.put(0.5, 0.50);
+    map.put(1.0, 0.30);
+    map.put(3.0, 0.10); // Close tag, high trust
+    return map;
   }
 }

@@ -1,6 +1,5 @@
 package frc.robot.commands.match.ShootingCommand;
 
-import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.interpolation.InterpolatingDoubleTreeMap;
 import edu.wpi.first.math.util.Units;
 import frc.robot.util.LoggedTunableNumber;
@@ -88,120 +87,41 @@ public final class ShootingConstants {
   public static final LoggedTunableNumber INTAKE_RETRACT_POSITION_CM =
       new LoggedTunableNumber("Shooting/retract", 35);
 
-  // Distance (meters, robot to HUB) -> shooter flywheel velocity (rotations / sec).
+  // Distance (meters, robot to HUB) -> shooter flywheel velocity (motor rot/s).
   public static final InterpolatingDoubleTreeMap distanceToShooterRotps =
       new InterpolatingDoubleTreeMap();
 
-  // Distance (meters, robot to HUB) -> hood angle (degrees).
+  // Distance (meters, robot to HUB) -> hood angle (mechanism degrees).
   public static final InterpolatingDoubleTreeMap distanceToHoodDeg =
       new InterpolatingDoubleTreeMap();
 
-  // indexer perimeter  131.88mm
-  // feeder perimeter 120mm
-  public static final InterpolatingDoubleTreeMap distanceToFeedVelo =
-      new InterpolatingDoubleTreeMap();
-
-  // Alpha Sim V3.1 projectile fit (projectile sim/AlphaSim-main/handoff/lookup_polynomial.json,
-  // regenerated 2026-07-08 at the measured 0.4935 m exit height):
-  // launch elevation above the horizon (deg) = A*d^2 + B*d + C, d in meters, fit RMSE 0.11 deg.
-  // Only valid on [1.5, 5.0] m — the fit is U-shaped and turns back up outside, so clamp.
-  private static final double SIM_HOOD_A = 0.886320;
-  private static final double SIM_HOOD_B = -10.544026;
-  private static final double SIM_HOOD_C = 86.479696;
-  private static final double SIM_DISTANCE_MIN_M = 1.5;
-  private static final double SIM_DISTANCE_MAX_M = 5.0;
-
-  // The hood mechanism zero is not horizontal: hood at 0 deg launches 78.2 deg above the
-  // horizon, and increasing the hood angle flattens the shot.
-  public static final double HOOD_ZERO_ELEVATION_DEG = 78.2;
-
-  // The polynomial's distance is measured from the ball's EXIT POINT, which sits this far
-  // in front of robot center (measured 2026-07-08). The robot aims straight at the HUB
-  // while shooting, so the exit point is simply this much closer along the aim line.
-  public static final double EXIT_FORWARD_OFFSET_M = 0.17641;
-
-  // Measured exit height used by Alpha Sim V3.1 and maple-sim projectile launch.
-  public static final double EXIT_HEIGHT_M = 0.4935;
-
-  // Feeder wheel diameter (m); perimeter comment in static block uses 120 mm.
-  public static final double FEEDER_WHEEL_DIAMETER_M = 0.120 / Math.PI;
-
-  /** Feeder surface travel per motor rotation (m). */
-  public static final double FEEDER_SURFACE_M_PER_MOTOR_ROT = Math.PI * FEEDER_WHEEL_DIAMETER_M;
-
-  // Approximate spacing between balls in the feed path (m); one feeder revolution is a
-  // reasonable first guess for sim launch cadence.
-  public static final double FEED_BALL_SPACING_M = 0.120;
-
-  /** Sim-predicted hood mechanism angle (deg) for a robot-center distance to the HUB (m). */
-  public static double simHoodDeg(double distanceMeters) {
-    double d =
-        MathUtil.clamp(
-            distanceMeters - EXIT_FORWARD_OFFSET_M, SIM_DISTANCE_MIN_M, SIM_DISTANCE_MAX_M);
-    double elevationDeg = SIM_HOOD_A * d * d + SIM_HOOD_B * d + SIM_HOOD_C;
-    return HOOD_ZERO_ELEVATION_DEG - elevationDeg;
-  }
-
-  // Same sim fit for the flywheel: SURFACE (rim) linear speed in m/s, with the 0.18
-  // wheel-ball slip already included, on the same clamped exit-point distance.
-  private static final double SIM_FLYWHEEL_A = 0.016406;
-  private static final double SIM_FLYWHEEL_B = 0.714772;
-  private static final double SIM_FLYWHEEL_C = 6.420549;
-
-  // Drum geometry: 80 mm wheels, 20T motor pinion driving a 30T drum pulley. The drum's
-  // rotor-to-mechanism ratio is configured as 1.0, so setVelocityRotPerSec commands MOTOR
-  // rot/s: one motor rotation moves the wheel surface pi * 0.080 * (20/30) = 0.16755 m.
-  public static final double DRUM_WHEEL_DIAMETER_M = 0.080;
-  public static final double DRUM_MOTOR_TO_WHEEL_RATIO = 20.0 / 30.0;
-  public static final double DRUM_SURFACE_M_PER_MOTOR_ROT =
-      Math.PI * DRUM_WHEEL_DIAMETER_M * DRUM_MOTOR_TO_WHEEL_RATIO;
-
-  // Field-calibration multiplier applied to the distance table drum speed at use time (not baked
-  // into the table; energy-save multiplies an additional 1.008): balls landing SHORT -> raise,
-  // LONG -> lower. Tune live in Match with D-pad Up/Down (+-0.01) or NT key
-  // /Tuning/Shooting/kSpeedNear. Raised 1.085 -> 1.12 after 2026-12-25 practice testing.
+  // Live global multiplier on top of distanceToShooterRotps (default 1.0 = use table values
+  // directly). Balls landing SHORT -> raise, LONG -> lower. Tune live in Match with D-pad
+  // Up/Down (+-0.01) or NT key /Tuning/Shooting/kSpeedNear.
   public static final LoggedTunableNumber kSpeed =
-      new LoggedTunableNumber("Shooting/kSpeedNear", 1.12);
-
-  // Maple-sim projectile: launch speed (m/s) = drum target rot/s × this constant.
-  public static final LoggedTunableNumber SimLaunchSpeedPerDrumRotps =
-      new LoggedTunableNumber("Shooting/SimLaunchSpeedPerDrumRotps", 0.12);
-
-  // Maple-sim projectile: launch elevation (deg) = 90° − hood target (deg) − this offset.
-  // Default offset (90 − 78.2 = 11.8) reproduces hood=0 → 78.2° elevation from measurement.
-  public static final LoggedTunableNumber SimLaunchAngleOffsetDeg =
-      new LoggedTunableNumber("Shooting/SimLaunchAngleOffsetDeg", 90.0 - HOOD_ZERO_ELEVATION_DEG);
-
-  /** Sim-predicted drum command (motor rot/s, before kSpeed) for a robot-center distance (m). */
-  public static double simDrumRotps(double distanceMeters) {
-    double d =
-        MathUtil.clamp(
-            distanceMeters - EXIT_FORWARD_OFFSET_M, SIM_DISTANCE_MIN_M, SIM_DISTANCE_MAX_M);
-    double surfaceMps = SIM_FLYWHEEL_A * d * d + SIM_FLYWHEEL_B * d + SIM_FLYWHEEL_C;
-    return surfaceMps / DRUM_SURFACE_M_PER_MOTOR_ROT;
-  }
+      new LoggedTunableNumber("Shooting/kSpeedNear", 1.04);
 
   static {
-    // Both maps hold raw sim values (kSpeed = 1) at the same distance keys; Shooting
-    // multiplies the drum speed by the single kSpeed factor at use time. Keys are robot-center
-    // distances; simDrumRotps/simHoodDeg subtract the exit offset internally.
-    distanceToShooterRotps.put(2.118, simDrumRotps(2.118)); // 46.97
-    distanceToShooterRotps.put(2.54, simDrumRotps(2.54)); // 48.95
-    distanceToShooterRotps.put(3.05, simDrumRotps(3.05)); // 51.39
-    distanceToShooterRotps.put(3.53, simDrumRotps(3.53)); // 53.73
-    distanceToShooterRotps.put(4.15, simDrumRotps(4.15)); // 56.82
-    distanceToShooterRotps.put(4.55, simDrumRotps(4.55)); // 58.85
-    distanceToShooterRotps.put(5.06, simDrumRotps(5.06)); // 61.49
-    // Hood angles come from simHoodDeg() above (Alpha Sim polynomial converted to the
-    // mechanism frame). Kept as a table so individual points can still be nudged on the
-    // field; compare against the logged "Shooting/simHoodDeg" to see any hand edits.
-    distanceToHoodDeg.put(2.118, simHoodDeg(2.118)); // 8.85
-    distanceToHoodDeg.put(2.54, simHoodDeg(2.54)); // 11.69
-    distanceToHoodDeg.put(3.05, simHoodDeg(3.05)); // 14.70
-    distanceToHoodDeg.put(3.53, simHoodDeg(3.53)); // 17.11
-    distanceToHoodDeg.put(4.15, simHoodDeg(4.15)); // 19.62
-    distanceToHoodDeg.put(4.55, simHoodDeg(4.55)); // 20.88
-    distanceToHoodDeg.put(5.06, simHoodDeg(5.06)); // 22.07
+    // Hand-editable distance lookup table (robot center to HUB, meters):
+    //   distance (m) -> flywheel speed (motor rot/s)
+    //   distance (m) -> hood angle (deg)
+    // Initialized with the calibrated speeds (formerly simDrumRotps * 1.12) and hood angles;
+    // edit individual points directly here on the field.
+    distanceToShooterRotps.put(2.118, 52.61);
+    distanceToShooterRotps.put(2.54, 54.82);
+    distanceToShooterRotps.put(3.05, 57.56);
+    distanceToShooterRotps.put(3.53, 60.18);
+    distanceToShooterRotps.put(4.15, 63.64);
+    distanceToShooterRotps.put(4.55, 65.91);
+    distanceToShooterRotps.put(5.06, 68.87);
+
+    distanceToHoodDeg.put(2.118, 8.85);
+    distanceToHoodDeg.put(2.54, 11.69);
+    distanceToHoodDeg.put(3.05, 14.70);
+    distanceToHoodDeg.put(3.53, 17.11);
+    distanceToHoodDeg.put(4.15, 19.62);
+    distanceToHoodDeg.put(4.55, 20.88);
+    distanceToHoodDeg.put(5.06, 22.07);
   }
 
   private ShootingConstants() {}

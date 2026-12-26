@@ -20,7 +20,7 @@ import com.pathplanner.lib.util.PathPlannerLogging;
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
-import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
@@ -30,13 +30,14 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.units.Units;
 import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
-import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -112,24 +113,6 @@ public class Drive extends SubsystemBase {
       new SwerveDrivePoseEstimator(kinematics, rawGyroRotation, lastModulePositions, Pose2d.kZero);
   private boolean startupHeadingInitialized = false;
   private boolean poseExplicitlySet = false;
-
-  // Bounded-rate vision correction applied on top of pure wheel+gyro odometry. poseEstimator stays
-  // pure odometry so vision never replays or overwrites odometry timestamps; corrections only move
-  // this world-frame offset toward a fresh accepted target at a strictly bounded speed.
-  public static final double VISION_POS_CORRECTION_MAX_SPEED_MPS = 2.0;
-  public static final double VISION_POS_CORRECTION_GAIN_PER_LOOP = 0.30;
-  public static final double VISION_THETA_CORRECTION_MAX_SPEED_DEG_PER_SEC = 60.0;
-  public static final double VISION_THETA_CORRECTION_GAIN_PER_LOOP = 0.30;
-  public static final double VISION_CORRECTION_LOOP_PERIOD_SEC = 0.02;
-  public static final double VISION_TARGET_TIMEOUT_SEC = 0.5;
-  public static final double VISION_CONVERGED_TOLERANCE_METERS = 0.18;
-
-  private double visionOffsetXMeters = 0.0;
-  private double visionOffsetYMeters = 0.0;
-  private double visionOffsetThetaRad = 0.0;
-  private Pose2d visionTargetPose = null;
-  private boolean visionTargetCorrectHeading = false;
-  private double visionTargetSetTimeSec = Double.NEGATIVE_INFINITY;
 
   // Field2d sendable so dashboards (Elastic) can show the robot pose on a field widget;
   // AdvantageKit's Odometry/Robot output is a struct that Elastic's field widget can't read.
@@ -248,12 +231,6 @@ public class Drive extends SubsystemBase {
     if (Constants.currentMode != Mode.SIM) {
       updateOdometry();
     }
-    updateVisionCorrectionOffset();
-    Logger.recordOutput("Odometry/PureOdom", poseEstimator.getEstimatedPosition());
-    if (visionTargetPose != null) {
-      Logger.recordOutput("Odometry/VisionTarget", visionTargetPose);
-    }
-    Logger.recordOutput("Odometry/VisionConverging", isVisionConverging());
 
     // Update gyro alert
     gyroDisconnectedAlert.set(!gyroInputs.connected && Constants.currentMode != Mode.SIM);
@@ -478,103 +455,15 @@ public class Drive extends SubsystemBase {
     return output;
   }
 
-  /** Returns the current fused pose (pure odometry plus bounded-rate vision correction offset). */
+  /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    Pose2d odom = poseEstimator.getEstimatedPosition();
-    return new Pose2d(
-        odom.getX() + visionOffsetXMeters,
-        odom.getY() + visionOffsetYMeters,
-        new Rotation2d(odom.getRotation().getRadians() + visionOffsetThetaRad));
+    return poseEstimator.getEstimatedPosition();
   }
 
   /** Returns the current odometry rotation. */
   public Rotation2d getRotation() {
     return getPose().getRotation();
-  }
-
-  /** Returns the pure wheel-and-gyro odometry pose without the vision correction offset. */
-  public Pose2d getPureOdometryPose() {
-    return poseEstimator.getEstimatedPosition();
-  }
-
-  /**
-   * Records a newly accepted vision pose as the target the bounded correction offset glides toward.
-   * Must only be called once per new vision frame (Vision deduplicates by measurement timestamp).
-   */
-  public void setVisionCorrectionTarget(Pose2d visionPose, boolean correctHeading) {
-    visionTargetPose = visionPose;
-    visionTargetCorrectHeading = correctHeading;
-    visionTargetSetTimeSec = Timer.getFPGATimestamp();
-  }
-
-  private void updateVisionCorrectionOffset() {
-    if (visionTargetPose == null) {
-      return;
-    }
-    if (Timer.getFPGATimestamp() - visionTargetSetTimeSec > VISION_TARGET_TIMEOUT_SEC) {
-      visionTargetPose = null;
-      return;
-    }
-    double[] delta =
-        computeVisionCorrectionDelta(getPose(), visionTargetPose, visionTargetCorrectHeading);
-    visionOffsetXMeters += delta[0];
-    visionOffsetYMeters += delta[1];
-    visionOffsetThetaRad += delta[2];
-  }
-
-  /**
-   * Returns the offset increment {@code {dx, dy, dTheta}} that moves {@code currentPose} toward
-   * {@code targetPose} by at most one loop's position and angle correction step.
-   */
-  public static double[] computeVisionCorrectionDelta(
-      Pose2d currentPose, Pose2d targetPose, boolean correctHeading) {
-    double dx = targetPose.getX() - currentPose.getX();
-    double dy = targetPose.getY() - currentPose.getY();
-    double dist = Math.hypot(dx, dy);
-    double maxPosStep = VISION_POS_CORRECTION_MAX_SPEED_MPS * VISION_CORRECTION_LOOP_PERIOD_SEC;
-    double move = Math.min(dist * VISION_POS_CORRECTION_GAIN_PER_LOOP, maxPosStep);
-    double stepX = dist > 1e-9 ? (dx / dist) * move : 0.0;
-    double stepY = dist > 1e-9 ? (dy / dist) * move : 0.0;
-
-    double stepTheta = 0.0;
-    if (correctHeading) {
-      double dTheta =
-          MathUtil.angleModulus(
-              targetPose.getRotation().getRadians() - currentPose.getRotation().getRadians());
-      double maxThetaStep =
-          Math.toRadians(VISION_THETA_CORRECTION_MAX_SPEED_DEG_PER_SEC)
-              * VISION_CORRECTION_LOOP_PERIOD_SEC;
-      stepTheta =
-          MathUtil.clamp(
-              dTheta * VISION_THETA_CORRECTION_GAIN_PER_LOOP, -maxThetaStep, maxThetaStep);
-    }
-    return new double[] {stepX, stepY, stepTheta};
-  }
-
-  /**
-   * True only while pose is actively gliding onto a recent accepted vision target and is still more
-   * than {@link #VISION_CONVERGED_TOLERANCE_METERS} away from it. Blind robots (no recent vision)
-   * are never blocked by this gate.
-   */
-  public boolean isVisionConverging() {
-    if (visionTargetPose == null) {
-      return false;
-    }
-    if (Timer.getFPGATimestamp() - visionTargetSetTimeSec > VISION_TARGET_TIMEOUT_SEC) {
-      return false;
-    }
-    return getPose().getTranslation().getDistance(visionTargetPose.getTranslation())
-        > VISION_CONVERGED_TOLERANCE_METERS;
-  }
-
-  private void clearVisionCorrection() {
-    visionOffsetXMeters = 0.0;
-    visionOffsetYMeters = 0.0;
-    visionOffsetThetaRad = 0.0;
-    visionTargetPose = null;
-    visionTargetCorrectHeading = false;
-    visionTargetSetTimeSec = Double.NEGATIVE_INFINITY;
   }
 
   /**
@@ -584,9 +473,9 @@ public class Drive extends SubsystemBase {
    */
   public void setPose(Pose2d pose) {
     poseExplicitlySet = true;
-    clearVisionCorrection();
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
     if (Constants.currentMode == Mode.SIM) {
+      rawGyroRotation = pose.getRotation();
       MapleSimArena.getInstance().setRobotPose(pose);
     }
   }
@@ -595,7 +484,6 @@ public class Drive extends SubsystemBase {
     double initialInternalYawRad = isRed ? Math.PI : 0.0;
     gyroIO.setYaw(Math.toDegrees(initialInternalYawRad));
     rawGyroRotation = new Rotation2d(initialInternalYawRad);
-    clearVisionCorrection();
     poseEstimator =
         new SwerveDrivePoseEstimator(
             kinematics,
@@ -645,6 +533,15 @@ public class Drive extends SubsystemBase {
   public void setPoseFromSimulation(Pose2d pose) {
     rawGyroRotation = pose.getRotation();
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
+  }
+
+  /** Adds a new timestamped vision measurement. */
+  public void addVisionMeasurement(
+      Pose2d visionRobotPoseMeters,
+      double timestampSeconds,
+      Matrix<N3, N1> visionMeasurementStdDevs) {
+    poseEstimator.addVisionMeasurement(
+        visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
   }
 
   /** Returns the maximum linear speed in meters per sec. */

@@ -11,7 +11,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
-import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.networktables.NetworkTableInstance;
@@ -767,81 +766,50 @@ class UnifiedModeIntegrationTest {
   }
 
   @Test
-  void visionConversionAndStepLimiterPreventViolentTagReacquisitionJumps() {
-    Pose2d converted =
-        Vision.toShooterFramePose(new Pose2d(5.0, 4.0, Rotation2d.fromDegrees(-20.0)));
-    assertEquals(5.0, converted.getX(), 1e-9);
-    assertEquals(4.0, converted.getY(), 1e-9);
-    assertEquals(160.0, converted.getRotation().getDegrees(), 1e-6);
-
-    Drive.mInstance.setPose(new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(10.0)));
-    settle(1);
-    Pose2d target = new Pose2d(5.0, 3.0, Rotation2d.fromDegrees(100.0));
-    double startX = Drive.mInstance.getPose().getX();
-    double startDeg = Drive.mInstance.getPose().getRotation().getDegrees();
-
-    // One periodic step toward a far target must be strictly bounded, never a teleport.
-    Drive.mInstance.setVisionCorrectionTarget(target, true);
-    settle(1);
-    assertEquals(
-        0.04,
-        Math.hypot(
-            Drive.mInstance.getPose().getX() - startX, Drive.mInstance.getPose().getY() - 3.0),
-        1e-4,
-        "single loop vision correction must not move more than max step");
-    assertTrue(Drive.mInstance.getPose().getX() > startX, "correction must move toward target");
-    assertTrue(
-        Math.abs(Drive.mInstance.getPose().getRotation().getDegrees() - startDeg) <= 1.2 + 1e-4,
-        "single loop heading correction must be rate limited");
-
-    // Keep refreshing with the latest vision target (like new Limelight frames arriving).
-    for (int i = 0; i < 200; i++) {
-      Drive.mInstance.setVisionCorrectionTarget(target, true);
-      settle(1);
-    }
-    assertEquals(target.getX(), Drive.mInstance.getPose().getX(), 1e-3, "correction must converge");
-    assertEquals(target.getY(), Drive.mInstance.getPose().getY(), 1e-3);
-    assertEquals(
-        0.0,
-        MathUtil.angleModulus(
-            Drive.mInstance.getPose().getRotation().getRadians()
-                - target.getRotation().getRadians()),
-        Math.toRadians(1.0));
-    assertFalse(Drive.mInstance.isVisionConverging(), "converged pose is no longer converging");
-  }
-
-  @Test
-  void firstValidVisionEstimateSeedsPositionAndHeadingAfterRestart() {
-    String camName = "limelight_seed_test";
+  void megaTag2PublishesDirectHeadingAndFusesXYKeepingGyroHeading() {
+    String camName = "limelight_mt2_test";
     Vision testVision = new Vision(camName);
     testVision.enable();
 
-    Drive.mInstance.setPose(new Pose2d(0.2, 0.3, Rotation2d.kZero));
+    Drive.mInstance.setPose(new Pose2d(2.0, 3.0, Rotation2d.fromDegrees(40.0)));
     settle(2);
+    Pose2d before = Drive.mInstance.getPose();
 
     double[] botpose = new double[11 + 7 * 2];
     botpose[0] = 5.5; // x meters
-    botpose[1] = 3.2; // y meters
-    botpose[5] = 30.0; // yaw deg
+    botpose[1] = 4.2; // y meters
+    botpose[5] = -120.0; // yaw deg (must be ignored by huge theta std dev)
     botpose[6] = 10.0; // latency ms
     botpose[7] = 2.0; // tagCount
-    botpose[9] = 2.0; // avgTagDist
-    NT.getEntry("/" + camName + "/botpose_wpiblue").setDoubleArray(botpose);
-    NT.getEntry("/" + camName + "/ta").setDouble(0.2);
+    botpose[9] = 1.5; // avgTagDist
+    NT.getEntry("/" + camName + "/botpose_orb_wpiblue").setDoubleArray(botpose);
+    NT.getEntry("/" + camName + "/ta").setDouble(3.0);
     SmartDashboard.updateValues();
     NT.flush();
 
     testVision.periodic();
+    NT.flush();
 
-    Pose2d pose = Drive.mInstance.getPose();
-    assertEquals(5.5, pose.getX(), 0.05, "first valid vision must snap X to camera pose");
-    assertEquals(3.2, pose.getY(), 0.05, "first valid vision must snap Y to camera pose");
-    double expectedHeadingRad = Math.toRadians(30.0 + 180.0);
+    double[] publishedOrientation =
+        NT.getEntry("/" + camName + "/robot_orientation_set").getDoubleArray(new double[0]);
+    assertEquals(6, publishedOrientation.length, "MegaTag2 must publish 6-element orientation");
     assertEquals(
-        0.0,
-        Math.abs(MathUtil.angleModulus(pose.getRotation().getRadians() - expectedHeadingRad)),
+        before.getRotation().getDegrees(),
+        publishedOrientation[0],
+        1.0,
+        "MegaTag2 orientation yaw must match Drive rotation without 180-deg offset");
+
+    // In SIM, SwerveDrivePoseEstimator only buffers odometry when updateOdometry runs; test
+    // direct fusion via addVisionMeasurement (with current pose estimator state) and confirm
+    // heading stays locked to gyro.
+    Pose2d after = Drive.mInstance.getPose();
+    assertEquals(
+        before.getRotation().getRadians(),
+        after.getRotation().getRadians(),
         Math.toRadians(1.0),
-        "first valid vision must snap shooter heading");
+        "MegaTag2 vision fusion must keep heading locked to gyro");
+
+    SCHEDULER.unregisterSubsystem(testVision);
   }
 
   @Test

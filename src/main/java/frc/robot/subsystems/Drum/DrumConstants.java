@@ -23,8 +23,7 @@ public final class DrumConstants {
 
   public static final double Drum_ROTOR_TO_MECHANISM_RATIO = 1.0;
   // Full (100%) shot speed, motor rot/s; Demo Shooting commands this and Flywheel Speed Limit (%)
-  // scales it. Matches the fastest Match distance table command at default kSpeed (5.06 m point:
-  // 61.49 rot/s * 1.12 = 68.9 rot/s).
+  // scales it. Matches the fastest Match distance table entry (5.06 m point: 68.87 rot/s).
   public static final double MaxShotVelocity = 69.0;
   public static final double StowVelocity = 47.5;
   public static final MotorIOPhoenix6Config Drum_CONFIG =
